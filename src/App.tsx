@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Game } from './core/Game';
+import { PAINT_OPTIONS } from './tracks/TrackConfig';
+import { MainMenu } from './ui/MainMenu';
+import { VehicleSelection } from './ui/VehicleSelection';
+import { RaceHUD } from './ui/RaceHUD';
+import { PauseMenu } from './ui/PauseMenu';
+import { ResultsScreen } from './ui/ResultsScreen';
+import { SettingsModal } from './ui/SettingsModal';
+import type {
+  GameScreenState,
+  GameSettings,
+  PaintOption,
+  RaceHUDData,
+  VehicleArchetypeId,
+  VehicleInput,
+} from './types/game';
+
+const INITIAL_HUD: RaceHUDData = {
+  phase: 'countdown',
+  countdownValue: 3,
+  position: 4,
+  totalRacers: 4,
+  lap: 1,
+  totalLaps: 3,
+  raceTimeMs: 0,
+  currentLapTimeMs: 0,
+  bestLapMs: null,
+  speedKmh: 0,
+  rpmRatio: 0,
+  surface: 'dirt',
+  airborne: false,
+  drifting: false,
+  wrongWay: false,
+  cameraMode: 'chase',
+  checkpointBanner: null,
+  lapBanner: null,
+  racers: [],
+  standings: [],
+};
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const gameRef = useRef<Game | null>(null);
+
+  const [screenState, setScreenState] = useState<GameScreenState>('title');
+  const [garageOpen, setGarageOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+
+  const [selectedArchetype, setSelectedArchetype] = useState<VehicleArchetypeId>('buggy');
+  const [selectedPaint, setSelectedPaint] = useState<PaintOption>(PAINT_OPTIONS[0]);
+  const [selectedEnvironment, setSelectedEnvironment] = useState<'forest' | 'city' | 'school'>('forest');
+  const [hud, setHud] = useState<RaceHUDData>(INITIAL_HUD);
+  const [minimapPath, setMinimapPath] = useState<Array<{ x: number; z: number }>>([]);
+  const [trackBounds, setTrackBounds] = useState({
+    minX: -120,
+    maxX: 160,
+    minZ: -100,
+    maxZ: 190,
+  });
+
+  const isTouchDevice = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || navigator.maxTouchPoints > 0) &&
+      window.innerWidth < 1024,
+    [],
+  );
+
+  const [settings, setSettings] = useState<GameSettings>({
+    difficulty: 'normal',
+    masterVolume: 0.65,
+    muted: false,
+    graphicsQuality: 'high',
+    showTouchControls: isTouchDevice,
+  });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    document.body.dataset.state = 'title';
+
+    const game = new Game(canvas, settings, {
+      onScreenChange: (next) => setScreenState(next),
+      onHUDUpdate: (nextHud) => setHud(nextHud),
+      onCameraModeChange: (mode) =>
+        setHud((prev) => ({
+          ...prev,
+          cameraMode: mode,
+        })),
+      onWebGLContextLost: (lost) => setContextLost(lost),
+    });
+
+    gameRef.current = game;
+    setMinimapPath(game.track.getMinimapPath(96));
+    setTrackBounds(game.track.bounds);
+
+    // Support ?autostart=1 for automated testing and direct play links
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      game.startRace();
+    }
+
+    return () => {
+      game.dispose();
+      gameRef.current = null;
+    };
+    // Mount WebGL canvas once
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleStartRace = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setGarageOpen(false);
+    setSettingsOpen(false);
+    gameRef.current?.startRace();
+    canvasRef.current?.focus();
+  }, []);
+
+  // Bind Enter / Space on Title screen to start race
+  useEffect(() => {
+    if (screenState !== 'title' || garageOpen || settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        handleStartRace();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [screenState, garageOpen, settingsOpen, handleStartRace]);
+
+  const handleSelectArchetype = useCallback(
+    (id: VehicleArchetypeId) => {
+      setSelectedArchetype(id);
+      gameRef.current?.setVehicleSelection(id, selectedPaint);
+    },
+    [selectedPaint],
+  );
+
+  const handleSelectPaint = useCallback(
+    (paint: PaintOption) => {
+      setSelectedPaint(paint);
+      gameRef.current?.setVehicleSelection(selectedArchetype, paint);
+    },
+    [selectedArchetype],
+  );
+
+  const handleOpenGarage = useCallback(() => {
+    setGarageOpen(true);
+    gameRef.current?.setGarageOpen(true);
+  }, []);
+
+  const handleCloseGarage = useCallback(() => {
+    setGarageOpen(false);
+    gameRef.current?.setGarageOpen(false);
+  }, []);
+
+  const handleSelectEnvironment = useCallback((envId: 'forest' | 'city' | 'school') => {
+    setSelectedEnvironment(envId);
+    gameRef.current?.setEnvironment(envId);
+    if (gameRef.current) {
+      setMinimapPath(gameRef.current.track.getMinimapPath(96));
+      setTrackBounds(gameRef.current.track.bounds);
+    }
+  }, []);
+
+  const handleSettingsChange = useCallback((next: GameSettings) => {
+    setSettings(next);
+    gameRef.current?.updateSettings(next);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setSettings((prev) => {
+      const next = { ...prev, muted: !prev.muted };
+      gameRef.current?.updateSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleTouchInput = useCallback((input: Partial<VehicleInput>) => {
+    gameRef.current?.setTouchInput(input);
+  }, []);
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#0b110d]">
+      {/* Full-Viewport Babylon.js 3D Canvas */}
+      <canvas
+        ref={canvasRef}
+        data-testid="game-canvas"
+        tabIndex={0}
+        className="block w-full h-full outline-none touch-none"
+      />
+
+      {contextLost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b110d]/95 p-6 text-center">
+          <div className="max-w-sm rounded-xl border border-white/15 bg-[#121a15] p-6">
+            <h2 className="font-display text-xl font-bold text-white mb-2">
+              3D Graphics Context Suspended
+            </h2>
+            <p className="text-xs text-slate-300 mb-4">
+              Your browser paused the WebGL context. Reload the page to resume racing.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-amber-500 text-slate-950 font-semibold text-sm cursor-pointer"
+            >
+              Reload Game
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Title Screen & Garage */}
+      {screenState === 'title' && !garageOpen && (
+        <MainMenu
+          selectedArchetype={selectedArchetype}
+          selectedPaint={selectedPaint}
+          settings={settings}
+          selectedEnvironment={selectedEnvironment}
+          onSelectEnvironment={handleSelectEnvironment}
+          onStartRace={handleStartRace}
+          onOpenGarage={handleOpenGarage}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onToggleMute={handleToggleMute}
+        />
+      )}
+
+      {screenState === 'title' && garageOpen && (
+        <VehicleSelection
+          selectedArchetype={selectedArchetype}
+          selectedPaint={selectedPaint}
+          onSelectArchetype={handleSelectArchetype}
+          onSelectPaint={handleSelectPaint}
+          onBack={handleCloseGarage}
+          onStartRace={handleStartRace}
+        />
+      )}
+
+      {/* Playing Race HUD */}
+      {screenState === 'playing' && (
+        <RaceHUD
+          hud={hud}
+          minimapPath={minimapPath}
+          bounds={trackBounds}
+          muted={settings.muted}
+          showTouchControls={settings.showTouchControls}
+          onPause={() => gameRef.current?.pauseRace()}
+          onRestartResetVehicle={() => gameRef.current?.resetPlayerVehicle()}
+          onCycleCamera={() => gameRef.current?.cycleCamera()}
+          onToggleMute={handleToggleMute}
+          onTouchInput={handleTouchInput}
+        />
+      )}
+
+      {/* Pause Overlay */}
+      {screenState === 'paused' && (
+        <PauseMenu
+          onResume={() => gameRef.current?.resumeRace()}
+          onRestart={handleStartRace}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onMainMenu={() => gameRef.current?.returnToTitle()}
+        />
+      )}
+
+      {/* Final Race Results */}
+      {screenState === 'gameover' && (
+        <ResultsScreen
+          hud={hud}
+          onRestart={handleStartRace}
+          onMainMenu={() => gameRef.current?.returnToTitle()}
+        />
+      )}
+
+      {/* Settings Modal (shared across Title & Pause) */}
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onChange={handleSettingsChange}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+    </main>
+  );
+}

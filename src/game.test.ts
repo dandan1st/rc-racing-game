@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FOREST_RUSH_TRACK } from './levels/forestRush';
+import { createTrackFromDefinition } from './tracks/TrackGenerator';
+import { PAINT_OPTIONS, VEHICLE_SPECS } from './tracks/TrackConfig';
+import {
+  createVehiclePhysicsState,
+  resetVehicleToTrack,
+  resolveVehicleCollisions,
+  stepVehiclePhysics,
+} from './vehicles/VehiclePhysics';
+import { RaceProgressManager } from './racing/CheckpointManager';
+import { AIDriver, DEFAULT_AI_CONFIGS } from './ai/AIDriver';
+import { computeWindSample, sampleWindAt } from './environments/WindSystem';
+import { generateGrassPlacements } from './environments/GrassSystem';
+import { detectPuddleSplashes, PuddleSplashState } from './environments/WaterSystem';
+import { computeCloudShadowFactor } from './environments/ProceduralSky';
+import { computeStreamAudioGain } from './audio/AudioManager';
+
+test('Forest Rush track generates a valid closed loop with bridge, ramps, and checkpoints', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  assert.ok(track.totalLength > 500, `Expected length > 500, got ${track.totalLength}`);
+  assert.equal(track.checkpoints.length, FOREST_RUSH_TRACK.checkpointCount);
+
+  const start = track.sampleAtDistance(0);
+  const end = track.sampleAtDistance(track.totalLength - 0.01);
+  const gap = Math.hypot(
+    start.position.x - end.position.x,
+    start.position.y - end.position.y,
+    start.position.z - end.position.z,
+  );
+  assert.ok(gap < 1.0, `Track loop must close cleanly, gap was ${gap}`);
+
+  const bridgeSamples = track.samples.filter((s) => s.isBridge);
+  const rampSamples = track.samples.filter((s) => s.isRamp);
+  assert.ok(bridgeSamples.length > 10, 'Track must contain elevated wooden bridge samples');
+  assert.ok(rampSamples.length > 5, 'Track must contain jump ramp samples');
+});
+
+test('Vehicle accelerates, steers, launches off jump ramp, and lands cleanly', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const state = createVehiclePhysicsState('player', true, VEHICLE_SPECS.buggy, track, 0, 0);
+
+  // Accelerate straight for 2 seconds
+  for (let i = 0; i < 120; i++) {
+    stepVehiclePhysics(state, { throttle: 1, brake: 0, steer: 0, handbrake: false }, track, [], 1 / 60);
+  }
+  assert.ok(state.forwardSpeed > 20, `Expected speed > 20, got ${state.forwardSpeed}`);
+  assert.equal(state.grounded, true);
+
+  // Steer right and verify yaw changes
+  const initialYaw = state.yaw;
+  for (let i = 0; i < 45; i++) {
+    stepVehiclePhysics(state, { throttle: 0.8, brake: 0, steer: 1, handbrake: false }, track, [], 1 / 60);
+  }
+  assert.ok(state.yaw !== initialYaw, 'Yaw should change when steering');
+
+  // Place right before the large jump ramp and drive at high speed to verify airborne launch
+  const rampSample = track.samples.find((s) => s.isRamp);
+  assert.ok(rampSample);
+  resetVehicleToTrack(state, track, rampSample.distance - 10);
+  state.velocity.x = Math.sin(state.yaw) * 32;
+  state.velocity.z = Math.cos(state.yaw) * 32;
+
+  let sawAirborne = false;
+  let sawLandingImpact = false;
+  for (let i = 0; i < 150; i++) {
+    stepVehiclePhysics(state, { throttle: 1, brake: 0, steer: 0, handbrake: false }, track, [], 1 / 60);
+    if (!state.grounded && state.airborneTime > 0.15) sawAirborne = true;
+    if (state.landingImpact > 0.1) sawLandingImpact = true;
+  }
+  assert.equal(sawAirborne, true, 'Vehicle should become airborne over jump ramp');
+  assert.equal(sawLandingImpact, true, 'Vehicle should register landing impact after jump');
+});
+
+test('Vehicle-to-vehicle collision separates overlapping cars and transfers impulse', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const carA = createVehiclePhysicsState('a', true, VEHICLE_SPECS.buggy, track, 10, 0);
+  const carB = createVehiclePhysicsState('b', false, VEHICLE_SPECS.monster, track, 10.4, 0.1);
+  carA.velocity.z = 12;
+  carB.velocity.z = 2;
+
+  const impact = resolveVehicleCollisions([carA, carB]);
+  assert.ok(impact > 0, 'Collision should register non-zero normal impact');
+  const dist = Math.hypot(carA.position.x - carB.position.x, carA.position.z - carB.position.z);
+  assert.ok(dist >= carA.spec.chassisWidth * 0.58 + carB.spec.chassisWidth * 0.58 - 0.05);
+});
+
+test('CheckpointManager prevents lap skip and completes a 3-lap race when driving sequentially', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const manager = new RaceProgressManager(track, 3, [
+    { id: 'p', name: 'Player', isPlayer: true, archetype: 'buggy', paint: PAINT_OPTIONS[0] },
+    { id: 'ai1', name: 'Rival', isPlayer: false, archetype: 'rally', paint: PAINT_OPTIONS[1] },
+  ]);
+
+  const playerState = createVehiclePhysicsState('p', true, VEHICLE_SPECS.buggy, track, 0, 0);
+
+  // Attempt to cheat by jumping directly from start to near finish line without checkpoints
+  playerState.trackDistance = track.totalLength - 2;
+  manager.updateRacer(playerState, 1000);
+  playerState.trackDistance = 2;
+  const cheatRes = manager.updateRacer(playerState, 1200);
+  assert.equal(cheatRes.lapCompleted, false, 'Skipping checkpoints must NOT count a lap');
+
+  // Drive cleanly through all 3 laps
+  let timeMs = 2000;
+  let completedLaps = 0;
+  let finished = false;
+  const stepDist = 12;
+  const stepsPerLap = Math.ceil(track.totalLength / stepDist);
+
+  for (let lap = 0; lap < 3; lap++) {
+    for (let s = 0; s <= stepsPerLap; s++) {
+      playerState.trackDistance = track.wrapDistance(s * stepDist);
+      const sample = track.sampleAtDistance(playerState.trackDistance);
+      playerState.yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
+      timeMs += 200;
+      const res = manager.updateRacer(playerState, timeMs);
+      if (res.lapCompleted) completedLaps++;
+      if (res.raceFinished) finished = true;
+    }
+  }
+
+  assert.equal(completedLaps, 3, 'Should complete 3 valid laps');
+  assert.equal(finished, true, 'Should finish race after 3rd lap');
+});
+
+test('AI driver navigates Forest Rush autonomously for a full lap without getting permanently stuck', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const aiState = createVehiclePhysicsState('ai1', false, VEHICLE_SPECS.truggy, track, 4, 1.5);
+  const ai = new AIDriver(DEFAULT_AI_CONFIGS[0]);
+  const manager = new RaceProgressManager(track, 1, [
+    { id: 'ai1', name: 'Rival', isPlayer: false, archetype: 'truggy', paint: PAINT_OPTIONS[1] },
+  ]);
+
+  let finished = false;
+  // Simulate up to 60 seconds at 60Hz
+  for (let frame = 0; frame < 60 * 60; frame++) {
+    const input = ai.computeInput(aiState, [aiState], track, 'normal', 1 / 60);
+    stepVehiclePhysics(aiState, input, track, [], 1 / 60);
+    const res = manager.updateRacer(aiState, (frame * 1000) / 60);
+    if (res.raceFinished) {
+      finished = true;
+      break;
+    }
+  }
+  assert.equal(finished, true, 'AI must complete a full lap of Forest Rush autonomously');
+});
+
+test('WindSystem produces normalized wind direction, smooth gusts, and spatial variation', () => {
+  const w0 = computeWindSample(0);
+  const w1 = computeWindSample(4.5);
+  assert.ok(Math.abs(Math.hypot(w0.dirX, w0.dirZ) - 1) < 1e-6);
+  assert.ok(w0.gustFactor >= 0 && w0.gustFactor <= 1);
+  assert.ok(w1.strength > 0);
+
+  const sA = sampleWindAt(10, 20, 3.2);
+  const sB = sampleWindAt(65, -40, 3.2);
+  assert.ok(sA.strength !== sB.strength, 'Spatial wind gusts should vary across coordinates');
+});
+
+test('GrassSystem excludes all 3D grass clusters from drivable track, bridges, and creek water', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const placements = generateGrassPlacements(track, { targetCount: 800, seed: 42 });
+  assert.ok(placements.length > 400, `Expected substantial grass count, got ${placements.length}`);
+
+  for (const p of placements) {
+    const closest = track.findClosestSample(p.x, p.z);
+    assert.equal(closest.sample.isBridge, false, 'Grass must never spawn on a wooden bridge');
+    assert.ok(
+      Math.abs(closest.lateralOffset) > closest.sample.width * 0.5 + 1.1,
+      `Grass cluster encroached on road: lateral=${closest.lateralOffset}, width=${closest.sample.width}`,
+    );
+    assert.ok(p.y >= 0.4, `Grass must stay above creek water bed, got y=${p.y}`);
+  }
+});
+
+test('WaterSystem triggers splash ripples only for moving grounded cars inside puddle radius', () => {
+  const puddles: PuddleSplashState[] = [
+    {
+      distance: 35,
+      lateralOffset: 0,
+      radius: 2.6,
+      worldX: 0,
+      worldY: 0.1,
+      worldZ: 35,
+      lastSplashTime: -10,
+      splashX: 0,
+      splashZ: 35,
+      splashIntensity: 0,
+    },
+  ];
+
+  const stationary = detectPuddleSplashes(
+    puddles,
+    [{ x: 0, y: 0.1, z: 35, speed: 0.2, grounded: true }],
+    2.0,
+  );
+  assert.equal(stationary.length, 0, 'Stationary cars should not trigger splash');
+
+  const airborne = detectPuddleSplashes(
+    puddles,
+    [{ x: 0, y: 1.5, z: 35, speed: 20, grounded: false }],
+    2.0,
+  );
+  assert.equal(airborne.length, 0, 'Airborne cars should not trigger splash');
+
+  const hit = detectPuddleSplashes(
+    puddles,
+    [{ x: 0.5, y: 0.1, z: 35.4, speed: 18, grounded: true }],
+    2.0,
+  );
+  assert.equal(hit.length, 1, 'Fast grounded vehicle in puddle must trigger ripple splash');
+  assert.ok(hit[0].intensity > 0.8);
+});
+
+test('ProceduralSky cloud shadow modulation and AudioManager stream proximity stay bounded', () => {
+  for (let t = 0; t < 40; t += 1.5) {
+    const f = computeCloudShadowFactor(t);
+    assert.ok(f >= 0.85 && f <= 1.05, `Cloud shadow factor out of range: ${f}`);
+  }
+  const nearStream = computeStreamAudioGain(140, 125);
+  const farFromStream = computeStreamAudioGain(0, 0);
+  assert.equal(nearStream, 1);
+  assert.equal(farFromStream, 0);
+});

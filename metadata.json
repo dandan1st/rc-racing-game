@@ -1,0 +1,6 @@
+{
+  "name": "RC Rush — 3D RC Racing",
+  "description": "High-speed 3D miniature RC car racing game built with Babylon.js, featuring procedural forest circuits, 4 distinct RC vehicles, dynamic suspension physics, particle effects, and competitive AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
