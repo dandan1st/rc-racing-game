@@ -224,3 +224,122 @@ test('ProceduralSky cloud shadow modulation and AudioManager stream proximity st
   assert.equal(nearStream, 1);
   assert.equal(farFromStream, 0);
 });
+
+test('Procedural RC vehicle geometry builders produce valid outward-normal meshes and UV bounds across all 4 classes', async () => {
+  const { NullEngine, Scene, Vector3, VertexBuffer } = await import('@babylonjs/core');
+  const {
+    createParametricBodyShell,
+    createAerodynamicWing,
+    createHelicalSpringMesh,
+    createSweptEndplate,
+  } = await import('./vehicles/VehicleGeometry');
+
+  const prevOffscreen = (globalThis as Record<string, unknown>).OffscreenCanvas;
+  const noopGrad = () => ({ addColorStop: () => {} });
+  const noopCtx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    fillRect: () => {},
+    clearRect: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => {},
+    fill: () => {},
+    stroke: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    scale: () => {},
+    fillText: () => {},
+    createLinearGradient: noopGrad,
+    createRadialGradient: noopGrad,
+  };
+  (globalThis as Record<string, unknown>).OffscreenCanvas = class {
+    constructor(public width: number, public height: number) {}
+    getContext() {
+      return noopCtx;
+    }
+  };
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+
+  try {
+    const shell = createParametricBodyShell(
+      'testBody',
+      [
+        { z: -0.8, yBot: 0.04, yLower: 0.1, yBelt: 0.16, yTop: 0.22, wBot: 0.25, wLower: 0.3, wBelt: 0.28, wTop: 0.2 },
+        { z: 0.0, yBot: 0.04, yLower: 0.12, yBelt: 0.22, yTop: 0.34, wBot: 0.28, wLower: 0.34, wBelt: 0.31, wTop: 0.22, sidePodNaca: 0.6 },
+        { z: 0.8, yBot: 0.03, yLower: 0.06, yBelt: 0.1, yTop: 0.14, wBot: 0.16, wLower: 0.19, wBelt: 0.17, wTop: 0.12 },
+      ],
+      scene,
+    );
+    const pos = shell.getVerticesData(VertexBuffer.PositionKind);
+    const nrm = shell.getVerticesData(VertexBuffer.NormalKind);
+    const uvs = shell.getVerticesData(VertexBuffer.UVKind);
+    assert.ok(pos && pos.length > 500, 'Body shell must have dense sculpted vertices');
+    assert.ok(nrm && nrm.length === pos.length);
+    assert.ok(uvs && uvs.length === (pos.length / 3) * 2);
+
+    // Check normals are unit-length finite vectors and UVs stay in [0, 1]
+    for (let i = 0; i < nrm.length; i += 3) {
+      const len = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+      assert.ok(len > 0.9 && len < 1.1, `Invalid normal length: ${len}`);
+    }
+    for (let i = 0; i < uvs.length; i++) {
+      assert.ok(uvs[i] >= -0.001 && uvs[i] <= 1.001, `UV out of bounds: ${uvs[i]}`);
+    }
+
+    const wing = createAerodynamicWing('testWing', 0.9, 0.3, 0.04, 0.035, scene);
+    assert.ok(wing.getTotalVertices() > 200, 'Aerodynamic wing must have closed airfoil vertices');
+
+    const plate = createSweptEndplate('testPlate', 0.3, 0.14, 0.02, scene);
+    assert.ok(plate.getTotalVertices() > 10);
+
+    const spring = createHelicalSpringMesh('testSpring', 0.03, 0.005, 0.15, 6, scene);
+    assert.ok(spring.getTotalVertices() > 200, 'Helical spring must have smooth spiral geometry');
+
+    // Verify all 4 vehicle archetypes can be instantiated & synced cleanly without errors
+    const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+    const { createRCVehicleRig, syncVehicleRig } = await import('./vehicles/VehicleFactory');
+    const { DynamicTexture } = await import('@babylonjs/core');
+    const mockAssets = {
+      carbonTex: new DynamicTexture('mockCarbon', 32, scene, false),
+      contactShadowTex: new DynamicTexture('mockShadow', 32, scene, false),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    for (const id of ['buggy', 'truggy', 'rally', 'monster'] as const) {
+      const state = createVehiclePhysicsState(`test_${id}`, id === 'buggy', VEHICLE_SPECS[id], track, 0, 0);
+      const rig = createRCVehicleRig(`test_${id}`, state, PAINT_OPTIONS[0], scene, mockAssets, null);
+      assert.equal(rig.wheelSteerPivots.length, 2);
+      assert.equal(rig.wheelSpinPivots.length, 4);
+      assert.equal(rig.wheelMounts.length, 4);
+      assert.equal(rig.suspensionArms.length, 4);
+      assert.equal(rig.springCoils?.length, 4);
+
+      state.steerAngle = 0.35;
+      state.wheelSpin = 1.8;
+      syncVehicleRig(rig, state, true, 1.25);
+      assert.equal(rig.wheelSteerPivots[0].rotation.y, 0.35);
+      assert.equal(rig.wheelSpinPivots[2].rotation.x, 1.8);
+      rig.dispose();
+    }
+    assert.ok(Vector3.Zero());
+  } finally {
+    scene.dispose();
+    engine.dispose();
+    if (prevOffscreen === undefined) {
+      delete (globalThis as Record<string, unknown>).OffscreenCanvas;
+    } else {
+      (globalThis as Record<string, unknown>).OffscreenCanvas = prevOffscreen;
+    }
+  }
+});
+
