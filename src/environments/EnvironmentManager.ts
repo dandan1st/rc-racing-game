@@ -136,8 +136,8 @@ export class EnvironmentManager {
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    imgCfg.exposure = 1.08;
-    imgCfg.contrast = 1.15;
+    imgCfg.exposure = 1.14;
+    imgCfg.contrast = 1.24;
 
     const curves = new ColorCurves();
     curves.highlightsHue = 38;
@@ -149,7 +149,7 @@ export class EnvironmentManager {
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
-    // 7. Post-Processing Pipeline (FXAA, subtle bloom, sharpening, MSAA, optional SSAO2 on Ultra)
+    // 7. Post-Processing Pipeline (FXAA, rich bloom, sharpening, MSAA, optional SSAO2 on Ultra)
     let pipeline: DefaultRenderingPipeline | null = null;
     let ssao: SSAO2RenderingPipeline | null = null;
 
@@ -160,12 +160,12 @@ export class EnvironmentManager {
 
       if (quality === 'high' || quality === 'ultra') {
         pipeline.bloomEnabled = true;
-        pipeline.bloomThreshold = 0.88;
-        pipeline.bloomWeight = 0.16;
-        pipeline.bloomKernel = 40;
+        pipeline.bloomThreshold = 0.82;
+        pipeline.bloomWeight = 0.24;
+        pipeline.bloomKernel = 48;
 
         pipeline.sharpenEnabled = true;
-        pipeline.sharpen.edgeAmount = 0.22;
+        pipeline.sharpen.edgeAmount = 0.32;
       }
 
       if (quality === 'ultra' && SSAO2RenderingPipeline.IsSupported && scene.cameras.length > 0) {
