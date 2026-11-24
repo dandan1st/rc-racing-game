@@ -5,6 +5,7 @@ import {
   Scene,
   ShaderMaterial,
   TransformNode,
+  Vector2,
   Vector3,
   Vector4,
   VertexData,
@@ -12,6 +13,11 @@ import {
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { GraphicsQuality } from '../types/game';
 import type { WindSample } from './WindSystem';
+import {
+  CLOUD_SHADOW_GLSL,
+  CloudShadowUniformState,
+  createDefaultCloudShadowState,
+} from './CloudShadowPlugin';
 
 export interface GrassPlacement {
   x: number;
@@ -294,8 +300,12 @@ varying float vHeightT;
 uniform vec3 uSunDir;
 uniform vec3 uCameraPos;
 uniform vec3 uFogColor;
-uniform float uFogDensity;
+uniform vec2 uFogRange;
 uniform float uCloudShadow;
+uniform vec4 uCsOffsetSun;
+uniform vec4 uCsParams;
+
+${CLOUD_SHADOW_GLSL}
 
 void main() {
   vec3 N = normalize(vNormalW);
@@ -306,17 +316,21 @@ void main() {
   float ndl = abs(dot(N, L)) * 0.68 + 0.32;
   float backLight = pow(max(dot(-V, L), 0.0), 3.0) * vHeightT * 0.38;
 
-  vec3 skyFill = vec3(0.32, 0.42, 0.34);
-  vec3 sunCol = vec3(1.04, 0.96, 0.8) * uCloudShadow;
+  // World-space moving cumulus cloud shadow across grass banks
+  float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
+  float localSunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
+
+  vec3 skyFill = mix(vec3(0.32, 0.42, 0.34), vec3(0.24, 0.34, 0.38), csMask * 0.5);
+  vec3 sunCol = vec3(1.04, 0.96, 0.8) * uCloudShadow * localSunTrans;
 
   vec3 lit = vColor * (skyFill + sunCol * (ndl * 0.92 + backLight));
   // Root ambient occlusion depth
   lit *= mix(0.48, 1.06, vHeightT);
 
-  // Exponential distance fog matching scene.fogColor
+  // Linear distance fog matching scene.fogStart / scene.fogEnd
   float dist = length(uCameraPos - vWorldPos);
-  float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-  vec3 finalCol = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
+  vec3 finalCol = mix(lit, uFogColor, fogFactor);
 
   gl_FragColor = vec4(finalCol, 1.0);
 }
@@ -371,18 +385,23 @@ export class GrassSystem {
           'uSunDir',
           'uCameraPos',
           'uFogColor',
-          'uFogDensity',
+          'uFogRange',
           'uCloudShadow',
+          'uCsOffsetSun',
+          'uCsParams',
         ],
       },
     );
+    const defCs = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
     this.mat.backFaceCulling = false;
     this.mat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
     this.mat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
     this.mat.setFloat('uTime', 0);
     this.mat.setFloat('uCloudShadow', 1.0);
-    this.mat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.83, 0.81));
-    this.mat.setFloat('uFogDensity', scene.fogDensity || 0.0024);
+    this.mat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
+    this.mat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
+    this.mat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
+    this.mat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
 
     // Bucket placements into 4x4 spatial grid chunks & 2 varieties for automatic frustum culling
     const gridN = 4;
@@ -451,11 +470,27 @@ export class GrassSystem {
     cameraPos: Vector3,
     cloudShadow: number,
     carPositions: ReadonlyArray<{ x: number; y: number; z: number }>,
+    cloudState?: CloudShadowUniformState,
   ): void {
     this.mat.setFloat('uTime', elapsedSec);
     this.mat.setVector3('uWindVec', new Vector3(wind.velX, wind.strength, wind.velZ));
     this.mat.setVector3('uCameraPos', cameraPos);
     this.mat.setFloat('uCloudShadow', cloudShadow);
+    if (cloudState) {
+      this.mat.setVector4(
+        'uCsOffsetSun',
+        new Vector4(cloudState.offsetX, cloudState.offsetY, cloudState.sunProjX, cloudState.sunProjZ),
+      );
+      this.mat.setVector4(
+        'uCsParams',
+        new Vector4(
+          cloudState.timeSec,
+          cloudState.coverage,
+          cloudState.shadowStrength,
+          cloudState.lowQuality ? 1 : 0,
+        ),
+      );
+    }
 
     const flatArr: number[] = [];
     for (let i = 0; i < 4; i++) {

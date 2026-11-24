@@ -5,12 +5,18 @@ import {
   Scene,
   ShaderMaterial,
   TransformNode,
+  Vector2,
   Vector3,
   Vector4,
   VertexData,
 } from '@babylonjs/core';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { WindSample } from './WindSystem';
+import {
+  CLOUD_SHADOW_GLSL,
+  CloudShadowUniformState,
+  createDefaultCloudShadowState,
+} from './CloudShadowPlugin';
 
 export interface PuddleSplashState {
   distance: number;
@@ -82,11 +88,12 @@ void main() {
   vec3 pos = position;
   vec4 wPos = world * vec4(pos, 1.0);
 
-  // Subtle flowing surface undulation in the center channel, fading to 0 at shorelines
+  // Multi-frequency flowing surface undulation in the center channel, fading to 0 at shorelines
   float bankMask = sin(uv.y * 3.14159265);
-  float w1 = sin(wPos.x * 0.85 - uTime * 2.8 + wPos.z * 0.45);
-  float w2 = cos(wPos.z * 1.45 + uTime * 2.1 - wPos.x * 0.35);
-  float disp = (w1 * 0.026 + w2 * 0.018) * bankMask * (0.7 + uWindVec.y * 0.35);
+  float w1 = sin(wPos.x * 0.95 - uTime * 3.2 + wPos.z * 0.55);
+  float w2 = cos(wPos.z * 1.65 + uTime * 2.5 - wPos.x * 0.45);
+  float w3 = sin(wPos.x * 2.1 + uTime * 4.8 - wPos.z * 1.8);
+  float disp = (w1 * 0.032 + w2 * 0.022 + w3 * 0.012) * bankMask * (0.65 + uWindVec.y * 0.45);
   pos.y += disp;
 
   wPos = world * vec4(pos, 1.0);
@@ -108,7 +115,11 @@ uniform vec3 uWindVec;
 uniform vec3 uSunDir;
 uniform vec3 uCameraPos;
 uniform vec3 uFogColor;
-uniform float uFogDensity;
+uniform vec2 uFogRange;
+uniform vec4 uCsOffsetSun;
+uniform vec4 uCsParams;
+
+${CLOUD_SHADOW_GLSL}
 
 float wHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -128,56 +139,67 @@ float wNoise(vec2 p) {
 }
 
 void main() {
-  // Irregular shoreline edge modulation
-  float edgeNoise = wNoise(vWorldPos.xz * 0.55) * 0.12;
+  // Natural irregular shoreline edge modulation
+  float edgeNoise = wNoise(vWorldPos.xz * 0.55) * 0.14;
   float crossDist = abs(vUv.y - 0.5) * 2.0 + edgeNoise;
-  float shoreAlpha = 1.0 - smoothstep(0.68, 0.98, crossDist);
+  float shoreAlpha = 1.0 - smoothstep(0.66, 0.98, crossDist);
   if (shoreAlpha < 0.01) discard;
 
-  // Multi-directional flowing ripples + wind surface chop
-  vec2 flow1 = vWorldPos.xz * vec2(0.95, 1.55) + vec2(-uTime * 1.35, uTime * 0.18);
-  vec2 flow2 = vWorldPos.xz * vec2(1.85, 2.35) + vec2(-uTime * 0.85, -uTime * 0.42) + uWindVec.xz * uTime * 0.35;
+  // Multi-directional flowing ripples, eddies + wind surface chop
+  vec2 flow1 = vWorldPos.xz * vec2(1.05, 1.75) + vec2(-uTime * 1.55, uTime * 0.22);
+  vec2 flow2 = vWorldPos.xz * vec2(2.15, 2.75) + vec2(-uTime * 0.95, -uTime * 0.48) + uWindVec.xz * uTime * 0.42;
 
-  float n1 = wNoise(flow1 * 1.4);
-  float n2 = wNoise(flow2 * 2.2);
-  float nx = (wNoise(flow1 * 1.4 + vec2(0.08, 0.0)) - n1) * 1.4 + (wNoise(flow2 * 2.2 + vec2(0.06, 0.0)) - n2) * 1.1;
-  float nz = (wNoise(flow1 * 1.4 + vec2(0.0, 0.08)) - n1) * 1.4 + (wNoise(flow2 * 2.2 + vec2(0.0, 0.06)) - n2) * 1.1;
+  float n1 = wNoise(flow1 * 1.5);
+  float n2 = wNoise(flow2 * 2.4);
+  float nx = (wNoise(flow1 * 1.5 + vec2(0.08, 0.0)) - n1) * 1.6 + (wNoise(flow2 * 2.4 + vec2(0.06, 0.0)) - n2) * 1.25;
+  float nz = (wNoise(flow1 * 1.5 + vec2(0.0, 0.08)) - n1) * 1.6 + (wNoise(flow2 * 2.4 + vec2(0.0, 0.06)) - n2) * 1.25;
 
-  vec3 N = normalize(vec3(-nx * (0.45 + uWindVec.y * 0.35), 1.0, -nz * (0.45 + uWindVec.y * 0.35)));
+  vec3 N = normalize(vec3(-nx * (0.52 + uWindVec.y * 0.38), 1.0, -nz * (0.52 + uWindVec.y * 0.38)));
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  // Fresnel sky & tree canopy reflection
-  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.6);
-  fresnel = clamp(0.12 + fresnel * 0.82, 0.0, 0.95);
+  // Realistic Fresnel atmospheric sky + drifting cloud canopy reflection
+  float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+  fresnel = clamp(0.14 + fresnel * 0.82, 0.0, 0.96);
 
   vec3 reflDir = reflect(-V, N);
-  float skyT = clamp(reflDir.y * 0.7 + 0.3, 0.0, 1.0);
-  vec3 skyReflect = mix(vec3(0.42, 0.56, 0.46), vec3(0.54, 0.78, 0.94), skyT);
+  float skyT = clamp(reflDir.y, 0.0, 1.0);
+  vec3 skyReflect = mix(vec3(0.68, 0.82, 0.90), vec3(0.18, 0.46, 0.84), smoothstep(0.0, 0.72, skyT));
+  if (reflDir.y > 0.04) {
+    vec2 rCloudUV = (reflDir.xz / (reflDir.y + 0.19)) * 1.06 + uCsOffsetSun.xy;
+    float rCloud = smoothstep(0.28, 0.72, csFbm(rCloudUV, 1.0));
+    float rMask = smoothstep(0.42, 0.68, rCloud) * smoothstep(0.04, 0.20, reflDir.y);
+    skyReflect = mix(skyReflect, vec3(0.96, 0.98, 1.0), rMask * 0.85);
+  }
+  skyReflect = mix(vec3(0.22, 0.35, 0.24), skyReflect, smoothstep(-0.15, 0.12, reflDir.y));
 
-  // Depth-based creek watercolor (warm pebble amber shallows -> clear deep woodland teal)
-  float depthT = smoothstep(0.0, 0.72, 1.0 - crossDist);
-  vec3 shallowCol = vec3(0.24, 0.34, 0.28);
-  vec3 deepCol = vec3(0.07, 0.24, 0.29);
-  vec3 waterBody = mix(shallowCol, deepCol, depthT);
+  // World-space cloud shadow modulation over creek
+  float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
+  float sunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
 
-  // Foam highlights near rocks / shorelines & fast riffles
-  float riffle = smoothstep(0.68, 0.9, n1 * 0.55 + n2 * 0.45);
-  waterBody += vec3(0.12, 0.16, 0.16) * riffle * (0.4 + 0.6 * (1.0 - depthT));
+  // Convincing depth coloration (amber-pebble shallows vs deep woodland teal)
+  float depthT = smoothstep(0.0, 0.75, 1.0 - crossDist);
+  vec3 shallowCol = vec3(0.26, 0.36, 0.30);
+  vec3 deepCol = vec3(0.06, 0.22, 0.28);
+  vec3 waterBody = mix(shallowCol, deepCol, depthT) * mix(0.64, 1.0, sunTrans);
+
+  // Shoreline foam & whitewater patches around obstructions/riffles
+  float riffle = smoothstep(0.65, 0.92, n1 * 0.58 + n2 * 0.42);
+  waterBody += vec3(0.15, 0.19, 0.18) * riffle * (0.45 + 0.55 * (1.0 - depthT));
 
   // Specular sun glints on water ripples
   vec3 H = normalize(L + V);
-  float spec = pow(max(dot(N, H), 0.0), 140.0) * 1.65;
-  float broadSpec = pow(max(dot(N, H), 0.0), 22.0) * 0.22;
+  float spec = pow(max(dot(N, H), 0.0), 150.0) * 1.8 * sunTrans;
+  float broadSpec = pow(max(dot(N, H), 0.0), 24.0) * 0.25 * sunTrans;
 
-  vec3 col = mix(waterBody, skyReflect, fresnel) + vec3(1.0, 0.95, 0.82) * (spec + broadSpec);
+  vec3 col = mix(waterBody, skyReflect, fresnel) + vec3(1.0, 0.96, 0.84) * (spec + broadSpec);
 
-  // Atmospheric distance fog
+  // Atmospheric distance fog matching scene.fogStart / scene.fogEnd
   float dist = length(uCameraPos - vWorldPos);
-  float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-  col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
+  col = mix(col, uFogColor, fogFactor);
 
-  float alpha = shoreAlpha * mix(0.62, 0.91, depthT * 0.7 + fresnel * 0.3);
+  float alpha = shoreAlpha * mix(0.65, 0.94, depthT * 0.72 + fresnel * 0.28);
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -211,7 +233,11 @@ uniform vec3 uSunDir;
 uniform vec3 uCameraPos;
 uniform vec4 uSplashInfo; // xy = splash world xz, z = splash start time, w = splash intensity
 uniform vec3 uFogColor;
-uniform float uFogDensity;
+uniform vec2 uFogRange;
+uniform vec4 uCsOffsetSun;
+uniform vec4 uCsParams;
+
+${CLOUD_SHADOW_GLSL}
 
 float pHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -242,51 +268,60 @@ void main() {
   if (r > 1.04) discard;
 
   // Outer wet darkened soil rim fading into dry track dirt, inner glossy water surface
-  float waterMask = 1.0 - smoothstep(0.68, 0.82, r);
-  float wetRimAlpha = (1.0 - smoothstep(0.76, 1.03, r)) * 0.72;
+  float waterMask = 1.0 - smoothstep(0.66, 0.82, r);
+  float wetRimAlpha = (1.0 - smoothstep(0.74, 1.03, r)) * 0.75;
 
   // Wind ripples + expanding concentric vehicle splash rings
-  vec2 windDrift = uWindVec.xz * uTime * 0.45;
-  float wN1 = pNoise(vWorldPos.xz * 3.8 + windDrift);
-  float wN2 = pNoise(vWorldPos.xz * 6.5 - windDrift * 0.6);
-  float nx = (pNoise(vWorldPos.xz * 3.8 + windDrift + vec2(0.06, 0.0)) - wN1) * 0.55 * uWindVec.y;
-  float nz = (pNoise(vWorldPos.xz * 3.8 + windDrift + vec2(0.0, 0.06)) - wN1) * 0.55 * uWindVec.y;
+  vec2 windDrift = uWindVec.xz * uTime * 0.48;
+  float wN1 = pNoise(vWorldPos.xz * 4.2 + windDrift);
+  float wN2 = pNoise(vWorldPos.xz * 7.0 - windDrift * 0.6);
+  float nx = (pNoise(vWorldPos.xz * 4.2 + windDrift + vec2(0.06, 0.0)) - wN1) * 0.6 * uWindVec.y;
+  float nz = (pNoise(vWorldPos.xz * 4.2 + windDrift + vec2(0.0, 0.06)) - wN1) * 0.6 * uWindVec.y;
 
   float splashAge = uTime - uSplashInfo.z;
-  if (uSplashInfo.w > 0.01 && splashAge >= 0.0 && splashAge < 2.2) {
+  if (uSplashInfo.w > 0.01 && splashAge >= 0.0 && splashAge < 2.4) {
     vec2 toSplash = vWorldPos.xz - uSplashInfo.xy;
     float sDist = length(toSplash);
-    float ringFront = splashAge * 2.8;
-    float ringEnv = exp(-abs(sDist - ringFront) * 1.55) * exp(-splashAge * 1.35) * uSplashInfo.w;
-    float ringWave = cos((sDist - ringFront) * 16.0) * ringEnv;
+    float ringFront = splashAge * 3.1;
+    float ringEnv = exp(-abs(sDist - ringFront) * 1.65) * exp(-splashAge * 1.25) * uSplashInfo.w;
+    float ringWave = cos((sDist - ringFront) * 18.0) * ringEnv;
     vec2 sDir = sDist > 0.001 ? toSplash / sDist : vec2(1.0, 0.0);
-    nx += sDir.x * ringWave * 0.32;
-    nz += sDir.y * ringWave * 0.32;
+    nx += sDir.x * ringWave * 0.38;
+    nz += sDir.y * ringWave * 0.38;
   }
 
   vec3 N = normalize(vec3(-nx, 1.0, -nz));
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  float fresnel = clamp(0.18 + pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.78, 0.0, 0.96);
+  float fresnel = clamp(0.16 + pow(1.0 - max(dot(N, V), 0.0), 3.4) * 0.8, 0.0, 0.96);
   vec3 reflDir = reflect(-V, N);
-  vec3 skyReflect = mix(vec3(0.35, 0.48, 0.38), vec3(0.62, 0.82, 0.95), clamp(reflDir.y * 0.8 + 0.25, 0.0, 1.0));
+  vec3 skyReflect = mix(vec3(0.64, 0.78, 0.88), vec3(0.18, 0.46, 0.84), smoothstep(0.0, 0.72, clamp(reflDir.y, 0.0, 1.0)));
+  if (reflDir.y > 0.05) {
+    vec2 rCloudUV = (reflDir.xz / (reflDir.y + 0.19)) * 1.06 + uCsOffsetSun.xy;
+    float rCloud = smoothstep(0.28, 0.72, csFbm(rCloudUV, 1.0));
+    float rMask = smoothstep(0.42, 0.68, rCloud) * smoothstep(0.05, 0.20, reflDir.y);
+    skyReflect = mix(skyReflect, vec3(0.96, 0.98, 1.0), rMask * 0.82);
+  }
 
-  vec3 muddyWater = vec3(0.12, 0.16, 0.14);
+  float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
+  float sunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
+
+  vec3 muddyWater = vec3(0.10, 0.15, 0.13) * mix(0.68, 1.0, sunTrans);
   vec3 waterCol = mix(muddyWater, skyReflect, fresnel);
 
   vec3 H = normalize(L + V);
-  float spec = pow(max(dot(N, H), 0.0), 110.0) * 1.45;
-  waterCol += vec3(1.0, 0.94, 0.82) * spec;
+  float spec = pow(max(dot(N, H), 0.0), 120.0) * 1.6 * sunTrans;
+  waterCol += vec3(1.0, 0.95, 0.84) * spec;
 
-  vec3 wetMudRim = vec3(0.18, 0.13, 0.09) * (0.88 + wN2 * 0.24);
+  vec3 wetMudRim = vec3(0.16, 0.11, 0.07) * (0.85 + wN2 * 0.26) * mix(0.65, 1.0, sunTrans);
   vec3 col = mix(wetMudRim, waterCol, waterMask);
 
   float dist = length(uCameraPos - vWorldPos);
-  float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 2.0));
-  col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
+  col = mix(col, uFogColor, fogFactor);
 
-  float alpha = max(wetRimAlpha, waterMask * 0.92);
+  float alpha = max(wetRimAlpha, waterMask * 0.94);
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -322,18 +357,23 @@ export class WaterSystem {
           'uSunDir',
           'uCameraPos',
           'uFogColor',
-          'uFogDensity',
+          'uFogRange',
+          'uCsOffsetSun',
+          'uCsParams',
         ],
         needAlphaBlending: true,
       },
     );
+    const defCs = createDefaultCloudShadowState(isSoftwareGl);
     this.streamMat.backFaceCulling = false;
     this.streamMat.alphaMode = Engine.ALPHA_COMBINE;
     this.streamMat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
     this.streamMat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
     this.streamMat.setFloat('uTime', 0);
-    this.streamMat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.83, 0.81));
-    this.streamMat.setFloat('uFogDensity', scene.fogDensity || 0.0024);
+    this.streamMat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
+    this.streamMat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
+    this.streamMat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
+    this.streamMat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
 
     this.streamMesh = this.buildMeanderingStreamMesh(scene, isSoftwareGl);
     this.streamMesh.parent = this.root;
@@ -377,7 +417,9 @@ export class WaterSystem {
             'uCameraPos',
             'uSplashInfo',
             'uFogColor',
-            'uFogDensity',
+            'uFogRange',
+            'uCsOffsetSun',
+            'uCsParams',
           ],
           needAlphaBlending: true,
         },
@@ -388,8 +430,10 @@ export class WaterSystem {
       mat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
       mat.setFloat('uTime', 0);
       mat.setVector4('uSplashInfo', new Vector4(centerX, centerZ, -10, 0));
-      mat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.83, 0.81));
-      mat.setFloat('uFogDensity', scene.fogDensity || 0.0024);
+      mat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
+      mat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
+      mat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
+      mat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
 
       const puddleMesh = this.buildConformedPuddleMesh(
         `puddle_${idx}`,
@@ -531,6 +575,7 @@ export class WaterSystem {
     wind: WindSample,
     cameraPos: Vector3,
     vehicles: ReadonlyArray<{ x: number; y: number; z: number; speed: number; grounded: boolean }>,
+    cloudState?: CloudShadowUniformState,
   ): PuddleSplashEvent[] {
     const splashes = detectPuddleSplashes(this.puddles, vehicles, elapsedSec);
     for (const ev of splashes) {
@@ -542,9 +587,25 @@ export class WaterSystem {
     }
 
     const windVec = new Vector3(wind.velX, wind.strength, wind.velZ);
+    const csOff = cloudState
+      ? new Vector4(cloudState.offsetX, cloudState.offsetY, cloudState.sunProjX, cloudState.sunProjZ)
+      : null;
+    const csPar = cloudState
+      ? new Vector4(
+          cloudState.timeSec,
+          cloudState.coverage,
+          cloudState.shadowStrength,
+          cloudState.lowQuality ? 1 : 0,
+        )
+      : null;
+
     this.streamMat.setFloat('uTime', elapsedSec);
     this.streamMat.setVector3('uWindVec', windVec);
     this.streamMat.setVector3('uCameraPos', cameraPos);
+    if (csOff && csPar) {
+      this.streamMat.setVector4('uCsOffsetSun', csOff);
+      this.streamMat.setVector4('uCsParams', csPar);
+    }
 
     for (let i = 0; i < this.puddleMats.length; i++) {
       const p = this.puddles[i];
@@ -553,6 +614,10 @@ export class WaterSystem {
       mat.setVector3('uWindVec', windVec);
       mat.setVector3('uCameraPos', cameraPos);
       mat.setVector4('uSplashInfo', new Vector4(p.splashX, p.splashZ, p.lastSplashTime, p.splashIntensity));
+      if (csOff && csPar) {
+        mat.setVector4('uCsOffsetSun', csOff);
+        mat.setVector4('uCsParams', csPar);
+      }
     }
 
     return splashes;

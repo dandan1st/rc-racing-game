@@ -19,8 +19,10 @@ import {
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
+import { DirtShaderPlugin } from '../tracks/DirtShaderPlugin';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
+import { CloudShadowPlugin, createDefaultCloudShadowState } from './CloudShadowPlugin';
 import type { WindUniformState } from './VegetationWindPlugin';
 import type { WindSample } from './WindSystem';
 import type { PuddleSplashEvent } from './WaterSystem';
@@ -42,6 +44,7 @@ export class CityEnvironmentManager {
     // 1. Urban Golden Hour Sunlight
     const sunDirFromSky = new Vector3(-0.35, -0.82, -0.45).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
+    assets.setAtmospherePreset('city', sunDirToSky);
     const baseSunIntensity = 3.1;
 
     const sunLight = new DirectionalLight('citySunLight', sunDirFromSky, scene);
@@ -173,13 +176,14 @@ export class CityEnvironmentManager {
     cityGround.receiveShadows = true;
 
     const groundMat = assets.createPBRMaterial('cityGroundMat', {
-      albedoTex: assets.asphaltAlbedo,
-      bumpTex: assets.asphaltNormal,
-      metallicTex: assets.asphaltOrm,
+      albedoTex: assets.concreteAlbedo,
+      bumpTex: assets.concreteNormal,
+      metallicTex: assets.concreteOrm,
       color: Color3.White(),
-      roughness: 0.82,
-      metallic: 0.04,
+      roughness: 1.0,
+      metallic: 0.02,
     });
+    new DirtShaderPlugin(groundMat, 'urbanGround');
     cityGround.material = groundMat;
     meshes.push(cityGround);
     mats.push(groundMat);
@@ -219,6 +223,10 @@ export class CityEnvironmentManager {
       }
     }
 
+    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
+    new CloudShadowPlugin(groundMat, sharedCloudShadow, 1.0);
+    new CloudShadowPlugin(bldgMat, sharedCloudShadow, 0.8);
+
     // 9. Track Visuals & Effects
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
@@ -226,6 +234,7 @@ export class CityEnvironmentManager {
       assets,
       shadowGenerator,
       quality,
+      sharedCloudShadow,
     );
     const sharedWind: WindUniformState = { timeSec: 0, windVec: new Vector3(0.3, 0.4, 0.2) };
     const effects = new EnvironmentEffects(
@@ -237,6 +246,8 @@ export class CityEnvironmentManager {
       quality,
       isSoftwareGl,
       sharedWind,
+      'city',
+      sharedCloudShadow,
     );
 
     const env = {
@@ -245,7 +256,10 @@ export class CityEnvironmentManager {
       effects,
       update: (dt: number, elapsedSec: number, focusPos: Vector3, cameraPos: Vector3, vehicles: any) => {
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
-        sunLight.intensity = baseSunIntensity * res.cloudShadow;
+        sunLight.intensity = baseSunIntensity * (0.94 + 0.06 * res.cloudShadow);
+        if (useShadows) {
+          sunLight.position.set(focusPos.x + 42, focusPos.y + 84, focusPos.z + 44);
+        }
         return { wind: res.wind, splashes: res.splashes };
       },
       dispose: () => {

@@ -8,7 +8,12 @@ import {
   RawTexture,
   Scene,
   Texture,
+  Vector3,
 } from '@babylonjs/core';
+import {
+  ATMOSPHERE_PRESETS,
+  type SkyAtmospherePreset,
+} from '../environments/ProceduralSky';
 
 function fract(x: number): number {
   return x - Math.floor(x);
@@ -81,11 +86,703 @@ function voronoi2Periodic(u: number, v: number, period: number, seed: number): {
   return { dist: Math.min(1, minDist), id: cellId };
 }
 
+export function generateAtmosphereCubeFaces(
+  size: number,
+  preset: SkyAtmospherePreset,
+  sunDirToSky: { x: number; y: number; z: number },
+): Uint8Array[] {
+  const pal = ATMOSPHERE_PRESETS[preset];
+  const sLen = Math.hypot(sunDirToSky.x, sunDirToSky.y, sunDirToSky.z) || 1;
+  const sx = sunDirToSky.x / sLen;
+  const sy = sunDirToSky.y / sLen;
+  const sz = sunDirToSky.z / sLen;
+
+  const faces: Uint8Array[] = [];
+  const dirForFace = (face: number, u: number, v: number) => {
+    switch (face) {
+      case 0: return { x: 1, y: -v, z: -u }; // +X
+      case 1: return { x: -1, y: -v, z: u }; // -X
+      case 2: return { x: u, y: 1, z: v }; // +Y
+      case 3: return { x: u, y: -1, z: -v }; // -Y
+      case 4: return { x: u, y: -v, z: 1 }; // +Z
+      default: return { x: -u, y: -v, z: -1 }; // -Z
+    }
+  };
+
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let f = 0; f < 6; f++) {
+    const buf = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      const v = (y / (size - 1)) * 2 - 1;
+      for (let x = 0; x < size; x++) {
+        const u = (x / (size - 1)) * 2 - 1;
+        const d = dirForFace(f, u, v);
+        const len = Math.hypot(d.x, d.y, d.z) || 1;
+        const dx = d.x / len;
+        const dy = d.y / len;
+        const dz = d.z / len;
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+
+        if (dy >= 0) {
+          const optical = 1 - Math.exp(-Math.pow(dy + 0.02, 0.65) * 3.2);
+          const tMid = smoothstep(0, 0.34, optical);
+          const tZen = smoothstep(0.32, 0.96, optical);
+
+          r = (1 - tMid) * pal.horizon.r + tMid * pal.midSky.r;
+          g = (1 - tMid) * pal.horizon.g + tMid * pal.midSky.g;
+          b = (1 - tMid) * pal.horizon.b + tMid * pal.midSky.b;
+
+          r = (1 - tZen) * r + tZen * pal.zenith.r;
+          g = (1 - tZen) * g + tZen * pal.zenith.g;
+          b = (1 - tZen) * b + tZen * pal.zenith.b;
+
+          // Procedural cumulus cloud reflections across upper dome for rich PBR clearcoat highlights
+          if (dy > 0.04) {
+            const proj = 1 / (dy + 0.16);
+            const cu = (dx * proj * 0.18 + 5.0) * 0.5;
+            const cv = (dz * proj * 0.18 + 5.0) * 0.5;
+            const warp = fbmPeriodic(fract(cu * 0.5), fract(cv * 0.5), 4, 2, 19);
+            const cVal = fbmPeriodic(fract(cu + warp * 0.2), fract(cv - warp * 0.18), 6, 3, 47);
+            const cMask = smoothstep(0.51, 0.74, cVal) * smoothstep(0.04, 0.24, dy);
+            if (cMask > 0.01) {
+              const cSun = fbmPeriodic(
+                fract(cu + sx * 0.04 + warp * 0.2),
+                fract(cv + sz * 0.04 - warp * 0.18),
+                6,
+                2,
+                47,
+              );
+              const lit = Math.max(0.32, Math.min(1, 0.85 - (cSun - cVal) * 2.5));
+              const cr = (1 - lit) * pal.cloudShadowTint.r + lit * pal.sunTint.r;
+              const cg = (1 - lit) * pal.cloudShadowTint.g + lit * pal.sunTint.g;
+              const cb = (1 - lit) * pal.cloudShadowTint.b + lit * pal.sunTint.b;
+              r = (1 - cMask * 0.82) * r + cMask * 0.82 * cr;
+              g = (1 - cMask * 0.82) * g + cMask * 0.82 * cg;
+              b = (1 - cMask * 0.82) * b + cMask * 0.82 * cb;
+            }
+          }
+
+          // Sun disc & Mie scattering corona
+          const dotSun = Math.max(0, dx * sx + dy * sy + dz * sz);
+          const sunBoost = Math.pow(dotSun, 48) * 1.15 + Math.pow(dotSun, 5) * 0.28;
+          r += sunBoost * pal.sunTint.r;
+          g += sunBoost * pal.sunTint.g;
+          b += sunBoost * pal.sunTint.b;
+        } else {
+          const t = smoothstep(0, -0.35, dy);
+          r = (1 - t) * pal.haze.r * 0.72 + t * pal.groundBounce.r;
+          g = (1 - t) * pal.haze.g * 0.72 + t * pal.groundBounce.g;
+          b = (1 - t) * pal.haze.b * 0.72 + t * pal.groundBounce.b;
+        }
+
+        const idx = (y * size + x) * 4;
+        buf[idx] = clampByte(r * 255);
+        buf[idx + 1] = clampByte(g * 255);
+        buf[idx + 2] = clampByte(b * 255);
+        buf[idx + 3] = 255;
+      }
+    }
+    faces.push(buf);
+  }
+  return faces;
+}
+
+export type SurfaceTextureKind =
+  | 'dirt'
+  | 'gravel'
+  | 'asphalt'
+  | 'concrete'
+  | 'wood'
+  | 'forestFloor'
+  | 'mud';
+
+export interface SurfaceTextureMaps {
+  size: number;
+  albedo: Uint8Array;
+  height: Float32Array;
+  normal: Uint8Array;
+  orm: Uint8Array;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = clamp01((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+}
+
+function voronoiF1F2Periodic(
+  u: number,
+  v: number,
+  period: number,
+  seed: number,
+): { f1: number; f2: number; edge: number; id: number; id2: number } {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  let f1 = 10.0;
+  let f2 = 10.0;
+  let id = 0;
+  let id2 = 0;
+
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx;
+      const cy = iy + dy;
+      const px = hash2Periodic(cx, cy, period, seed);
+      const py = hash2Periodic(cx + 17, cy + 31, period, seed + 1);
+      const d = Math.hypot(cx + px - x, cy + py - y);
+      if (d < f1) {
+        f2 = f1;
+        id2 = id;
+        f1 = d;
+        id = hash2Periodic(cx, cy, period, seed + 2);
+      } else if (d < f2) {
+        f2 = d;
+        id2 = hash2Periodic(cx, cy, period, seed + 2);
+      }
+    }
+  }
+  return {
+    f1: Math.min(1, f1),
+    f2: Math.min(1, f2),
+    edge: clamp01(f2 - f1),
+    id,
+    id2,
+  };
+}
+
+function buildNormalAndOrmBuffers(
+  size: number,
+  height: Float32Array,
+  strength: number,
+  roughBase: number,
+  roughVar: number,
+  roughOverride?: Float32Array,
+  aoOverride?: Float32Array,
+  metallicOverride?: Float32Array,
+): { normal: Uint8Array; orm: Uint8Array } {
+  const nBuf = new Uint8Array(size * size * 4);
+  const ormBuf = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+
+      const hL = height[y * size + xm];
+      const hR = height[y * size + xp];
+      const hU = height[ym * size + x];
+      const hD = height[yp * size + x];
+
+      const dx = (hR - hL) * strength;
+      const dy = (hD - hU) * strength;
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const nx = -dx * invLen;
+      const ny = -dy * invLen;
+      const nz = invLen;
+
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+      nBuf[idx] = clampByte((nx * 0.5 + 0.5) * 255);
+      nBuf[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
+      nBuf[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
+      nBuf[idx + 3] = 255;
+
+      const h = height[pIdx];
+      const aoVal = aoOverride ? aoOverride[pIdx] : 0.64 + h * 0.36;
+      const roughVal = roughOverride
+        ? roughOverride[pIdx]
+        : roughBase + (1 - h) * roughVar;
+      const metVal = metallicOverride ? metallicOverride[pIdx] : 0;
+
+      ormBuf[idx] = clampByte(clamp01(aoVal) * 255);
+      ormBuf[idx + 1] = clampByte(clamp01(roughVal) * 255);
+      ormBuf[idx + 2] = clampByte(clamp01(metVal) * 255);
+      ormBuf[idx + 3] = 255;
+    }
+  }
+
+  return { normal: nBuf, orm: ormBuf };
+}
+
+/**
+ * Pure deterministic procedural generator producing coherent Albedo, Height, Normal, and ORM maps
+ * for all 7 core RC RUSH physical terrain and track surfaces.
+ */
+export function generateSurfaceTextureMaps(
+  kind: SurfaceTextureKind,
+  size: number,
+): SurfaceTextureMaps {
+  const total = size * size;
+  const albedo = new Uint8Array(total * 4);
+  const height = new Float32Array(total);
+  const roughBuf = new Float32Array(total);
+  const aoBuf = new Float32Array(total);
+  const metalBuf = new Float32Array(total);
+
+  let normalStrength = 3.5;
+
+  if (kind === 'dirt') {
+    normalStrength = 3.8;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const warpU = fract(u + (fbmPeriodic(u, v, 4, 2, 7) - 0.5) * 0.07);
+        const warpV = fract(v + (fbmPeriodic(u, v, 4, 2, 13) - 0.5) * 0.07);
+        const coarse = fbmPeriodic(warpU, warpV, 5, 4, 11);
+        const midSoil = fbmPeriodic(u, v, 16, 3, 37);
+        const fineGrain = fbmPeriodic(u, v, 48, 3, 61);
+        const grit = valueNoisePeriodic(u, v, 112, 73);
+        const micro = valueNoisePeriodic(u, v, 224, 91);
+
+        // Domain-warped dual compacted racing ruts with subtle lug ribs
+        const rutWarp = (fbmPeriodic(u, v, 3, 2, 19) - 0.5) * 0.04;
+        const dR1 = Math.abs(u - (0.31 + rutWarp));
+        const dR2 = Math.abs(u - (0.69 + rutWarp));
+        const rut =
+          Math.exp(-(dR1 * dR1) / 0.0075) + Math.exp(-(dR2 * dR2) / 0.0075);
+        const lugWave = 0.5 + 0.5 * Math.sin(v * Math.PI * 52 + dR1 * 16);
+        const shoulderDry = Math.pow(Math.abs(u - 0.5) * 2.0, 2.0);
+
+        const pebble = grit > 0.89 ? (grit - 0.89) * 5.2 : 0;
+
+        const h = clamp01(
+          coarse * 0.36 +
+            midSoil * 0.28 +
+            fineGrain * 0.2 +
+            micro * 0.14 +
+            pebble * 0.2 -
+            rut * (0.14 + lugWave * 0.025) +
+            shoulderDry * 0.06,
+        );
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.66 + h * 0.34);
+        // Compacted moist racing groove is smoother; dry dusty margin is matte
+        roughBuf[pIdx] = clamp01(0.84 - rut * 0.24 + shoulderDry * 0.1 + (1 - h) * 0.07);
+
+        let r = 98 + coarse * 26 + midSoil * 15 + fineGrain * 9 + micro * 6;
+        let g = 71 + coarse * 20 + midSoil * 11 + fineGrain * 7 + micro * 5;
+        let b = 47 + coarse * 14 + midSoil * 8 + fineGrain * 5 + micro * 4;
+
+        // Compacted damp clay groove shading + subtle tread imprint
+        const rutShade = rut * (0.88 + lugWave * 0.16);
+        r -= rutShade * 22;
+        g -= rutShade * 16;
+        b -= rutShade * 12;
+
+        // Loose warm dusty outer shoulder
+        r += shoulderDry * 18;
+        g += shoulderDry * 14;
+        b += shoulderDry * 9;
+
+        // Tiny subtle quartz/granite flecks
+        if (pebble > 0.12) {
+          r += 22;
+          g += 20;
+          b += 16;
+        }
+
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(r);
+        albedo[idx + 1] = clampByte(g);
+        albedo[idx + 2] = clampByte(b);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else if (kind === 'gravel') {
+    normalStrength = 6.2;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const wU = fract(u + (valueNoisePeriodic(u, v, 36, 17) - 0.5) * 0.014);
+        const wV = fract(v + (valueNoisePeriodic(u, v, 36, 29) - 0.5) * 0.014);
+        const coarseStone = voronoiF1F2Periodic(wU, wV, 22, 67);
+        const medStone = voronoiF1F2Periodic(wU, wV, 44, 131);
+        const fineGrit = valueNoisePeriodic(u, v, 112, 88);
+        const stoneSurface = fbmPeriodic(u, v, 32, 3, 211);
+
+        // Layer coarse crushed angular stones over smaller ballast & soil fines
+        const coarseMask = smoothstep(0.04, 0.16, coarseStone.edge) * smoothstep(0.35, 0.72, coarseStone.id);
+        const coarseFacet = clamp01(0.45 + smoothstep(0.03, 0.24, coarseStone.edge) * 0.55);
+        const medFacet = clamp01(0.28 + smoothstep(0.02, 0.2, medStone.edge) * 0.52);
+
+        const stoneRelief = coarseMask * coarseFacet * 0.92 + (1 - coarseMask) * medFacet * 0.74;
+        const crevice = smoothstep(0.0, 0.1, coarseMask > 0.45 ? coarseStone.edge : medStone.edge);
+        const h = clamp01(stoneRelief * 0.76 + stoneSurface * 0.14 + fineGrit * 0.1);
+        const stoneFacet = coarseMask > 0.45 ? coarseFacet : medFacet;
+
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.42 + crevice * 0.42 + h * 0.16);
+        roughBuf[pIdx] = clamp01(0.84 + (1 - stoneFacet) * 0.12);
+
+        const stoneId = coarseMask > 0.45 ? coarseStone.id : medStone.id;
+        // Varied natural crushed mineral palette: slate, granite, warm sandstone, dark basalt
+        let r = 98 + stoneSurface * 28 + fineGrit * 16;
+        let g = 95 + stoneSurface * 26 + fineGrit * 15;
+        let b = 89 + stoneSurface * 24 + fineGrit * 14;
+        if (stoneId < 0.24) {
+          // Dark basalt
+          r *= 0.68;
+          g *= 0.69;
+          b *= 0.72;
+        } else if (stoneId < 0.52) {
+          // Warm sandstone / ochre pebble
+          r += 24;
+          g += 14;
+          b -= 6;
+        } else if (stoneId > 0.8) {
+          // Pale quartz / limestone chip
+          r += 34;
+          g += 33;
+          b += 30;
+        } else {
+          // Cool grey granite
+          b += 8;
+        }
+
+        // Crevice mineral shadow
+        const gapShade = 0.54 + crevice * 0.46;
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(r * gapShade);
+        albedo[idx + 1] = clampByte(g * gapShade);
+        albedo[idx + 2] = clampByte(b * gapShade);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else if (kind === 'asphalt') {
+    normalStrength = 3.2;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const chipsCoarse = voronoiF1F2Periodic(u, v, 44, 17);
+        const chipsFine = voronoiF1F2Periodic(u, v, 88, 61);
+        const binder = fbmPeriodic(u, v, 14, 3, 59);
+        const microGrain = valueNoisePeriodic(u, v, 160, 43);
+
+        // Ultra-fine hairline asphalt micro-crack (never a wide canyon)
+        const crackWarp = (fbmPeriodic(u, v, 8, 3, 149) - 0.5) * 0.14;
+        const crackDist = Math.abs(fract(u * 2 + v * 0.35 + crackWarp) - 0.5);
+        const crack = (1 - smoothstep(0.0008, 0.0042, crackDist)) * smoothstep(0.42, 0.72, binder);
+
+        // Subtle longitudinal tire polish & rubber streaks around 0.28 and 0.72
+        const t1 = Math.exp(-Math.pow((u - 0.28) / 0.12, 2));
+        const t2 = Math.exp(-Math.pow((u - 0.72) / 0.12, 2));
+        const tireWear = clamp01(t1 + t2);
+
+        const chip1 = chipsCoarse.f1 < 0.62 ? (0.62 - chipsCoarse.f1) * 1.45 : 0;
+        const chip2 = chipsFine.f1 < 0.56 ? (0.56 - chipsFine.f1) * 1.2 : 0;
+        const h = clamp01(
+          0.42 + chip1 * 0.32 + chip2 * 0.18 + binder * 0.1 + microGrain * 0.08 - crack * 0.16,
+        );
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.74 - crack * 0.26 + h * 0.26);
+        // Worn tire lanes slightly smoother; exposed aggregate crisp matte
+        roughBuf[pIdx] = clamp01(0.86 - tireWear * 0.22 + chip1 * 0.06);
+
+        let tone = 44 + binder * 14 + microGrain * 14;
+        if (chip1 > 0.12 || chip2 > 0.14) {
+          const idHue = ((chipsCoarse.id * 97 + chipsFine.id * 53) % 24);
+          tone += 15 + idHue * 0.85;
+        }
+        tone -= tireWear * 10;
+        tone *= 1 - crack * 0.34;
+
+        const tintWarm = chipsCoarse.id > 0.72 ? 4 : 0;
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(tone + tintWarm);
+        albedo[idx + 1] = clampByte(tone + 1 + tintWarm * 0.4);
+        albedo[idx + 2] = clampByte(tone + 4);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else if (kind === 'concrete') {
+    normalStrength = 3.0;
+    const slabs = 4;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      const slabV = Math.floor(v * slabs);
+      const localV = fract(v * slabs);
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const slabU = Math.floor(u * slabs);
+        const localU = fract(u * slabs);
+        const slabTint = (hash2Periodic(slabU, slabV, slabs * 4, 211) - 0.5) * 18;
+
+        // Expansion joints & chamfered slab borders
+        const jU = Math.min(localU, 1 - localU);
+        const jV = Math.min(localV, 1 - localV);
+        const jointMask = Math.max(1 - smoothstep(0.006, 0.022, jU), 1 - smoothstep(0.006, 0.022, jV));
+
+        // Brushed finish, weathering blotches & subtle hairline craze crack
+        const brushed = fbmPeriodic(u * 2.5, v * 0.45, 32, 3, 83);
+        const stain = fbmPeriodic(u, v, 4, 3, 179);
+        const microPit = valueNoisePeriodic(u, v, 112, 97);
+        const agg = voronoiF1F2Periodic(u, v, 34, 103);
+
+        const hairlineWarp = (fbmPeriodic(u, v, 8, 2, 233) - 0.5) * 0.1;
+        const hLineDist = Math.abs(fract(u * 1.4 - v * 0.8 + hairlineWarp) - 0.5);
+        const hairline = (1 - smoothstep(0.001, 0.006, hLineDist)) * smoothstep(0.55, 0.82, stain);
+
+        const pit = microPit < 0.13 ? (0.13 - microPit) * 5.2 : 0;
+        const aggSpeck = agg.f1 < 0.18 ? (0.18 - agg.f1) * 1.8 : 0;
+
+        const h = clamp01(
+          0.54 + brushed * 0.24 - pit * 0.36 + aggSpeck * 0.16 - jointMask * 0.42 - hairline * 0.25,
+        );
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.72 - jointMask * 0.48 - pit * 0.22 + h * 0.28);
+        roughBuf[pIdx] = clamp01(0.68 + stain * 0.18 + jointMask * 0.18 - brushed * 0.08);
+
+        let tone = 160 + slabTint + brushed * 24 - pit * 46 - stain * 22;
+        if (aggSpeck > 0.1) tone -= 20;
+        tone *= 1 - jointMask * 0.46 - hairline * 0.32;
+
+        // Slight warm brown weathering inside stains/joints
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(tone + jointMask * 6 + stain * 4);
+        albedo[idx + 1] = clampByte(tone - 1);
+        albedo[idx + 2] = clampByte(tone - 5 - stain * 4);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else if (kind === 'wood') {
+    normalStrength = 4.2;
+    const planks = 10;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      const plankIdx = Math.floor(v * planks);
+      const localV = fract(v * planks);
+      const seam = localV < 0.042 || localV > 0.958;
+      const seamChamfer = smoothstep(0.042, 0.11, localV) * smoothstep(0.042, 0.11, 1 - localV);
+      const plankTone = 0.82 + hash2Periodic(plankIdx, 3, 32, 55) * 0.34;
+      const buttOffset = (plankIdx % 2) * 0.5 + hash2Periodic(plankIdx, 9, 32, 81) * 0.18;
+
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const buttDist = Math.abs(fract(u + buttOffset) - 0.5);
+        const buttSeam = buttDist < 0.008;
+
+        // Stretched organic wood fibers & growth-ring cathedral arches
+        const warp = fbmPeriodic(u * 0.4 + plankIdx * 0.17, v * 3.0, 12, 3, 41);
+        const rings = 0.5 + 0.5 * Math.sin((localV * 9.0 + warp * 4.8 + Math.sin(u * Math.PI * 2) * 0.7) * Math.PI);
+        const rayFiber = valueNoisePeriodic(u * 0.25, v * 8.0, 64, 127);
+
+        // Wood knot per plank
+        const knotU = fract(0.28 + plankIdx * 0.37);
+        const du = Math.min(Math.abs(u - knotU), 1 - Math.abs(u - knotU));
+        const dv = localV - 0.5;
+        const knotDist = Math.hypot(du * 7.5, dv * 2.6);
+        const knot = Math.exp(-knotDist * knotDist * 2.4);
+
+        // Galvanized hex bolts near butt joint / edges
+        const boltU = fract(u + buttOffset - 0.045);
+        const boltU2 = fract(u + buttOffset + 0.045);
+        const b1 = Math.hypot(Math.min(boltU, 1 - boltU) * 18, (localV - 0.26) * 2.8);
+        const b2 = Math.hypot(Math.min(boltU2, 1 - boltU2) * 18, (localV - 0.74) * 2.8);
+        const isBolt = !seam && !buttSeam && (b1 < 0.32 || b2 < 0.32);
+
+        const isGap = seam || buttSeam;
+        const h = isGap
+          ? 0.06
+          : isBolt
+            ? 0.94
+            : clamp01(0.42 + rings * 0.34 + rayFiber * 0.16 + seamChamfer * 0.1 - knot * 0.2);
+        height[pIdx] = h;
+        aoBuf[pIdx] = isGap ? 0.36 : clamp01(0.56 + seamChamfer * 0.24 + h * 0.2);
+        roughBuf[pIdx] = isBolt ? 0.36 : isGap ? 0.94 : clamp01(0.64 + (1 - rings) * 0.24 + knot * 0.08);
+        metalBuf[pIdx] = isBolt ? 0.82 : 0.0;
+
+        let r = (108 + rings * 38 + rayFiber * 16) * plankTone;
+        let g = (76 + rings * 27 + rayFiber * 11) * plankTone;
+        let b = (49 + rings * 18 + rayFiber * 8) * plankTone;
+
+        // Weathered darker wood grain & knot darkening
+        r *= 1 - knot * 0.48;
+        g *= 1 - knot * 0.52;
+        b *= 1 - knot * 0.54;
+
+        // Mossy/damp chamfer darkening near plank gaps
+        const gapDim = 0.78 + 0.22 * seamChamfer;
+        r *= gapDim;
+        g *= gapDim;
+        b *= gapDim;
+
+        if (isGap) {
+          r *= 0.26;
+          g *= 0.25;
+          b *= 0.24;
+        } else if (isBolt) {
+          r = 124;
+          g = 128;
+          b = 132;
+        }
+
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(r);
+        albedo[idx + 1] = clampByte(g);
+        albedo[idx + 2] = clampByte(b);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else if (kind === 'forestFloor') {
+    normalStrength = 4.0;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const soilBase = fbmPeriodic(u, v, 5, 4, 123);
+        const mossPatch = smoothstep(0.34, 0.72, fbmPeriodic(u + 0.13, v + 0.27, 6, 3, 211));
+        const leafBed = smoothstep(0.45, 0.78, fbmPeriodic(u + 0.41, v + 0.19, 14, 3, 347));
+        const needleGridA = valueNoisePeriodic(u * 2.8 + v * 1.1, v * 0.7 - u * 1.3, 56, 309);
+        const needleGridB = valueNoisePeriodic(u * 0.8 - v * 2.4, v * 2.6 + u * 0.9, 64, 401);
+        const rootNoise = fbmPeriodic(u * 0.5, v * 2.0, 5, 3, 509);
+        const rootRidge = smoothstep(0.78, 0.92, Math.sin(u * Math.PI * 6 + rootNoise * 5.0) * 0.5 + 0.5);
+        const microLoam = valueNoisePeriodic(u, v, 128, 613);
+
+        const pineNeedle = Math.max(
+          needleGridA > 0.8 ? (needleGridA - 0.8) * 4.2 : 0,
+          needleGridB > 0.81 ? (needleGridB - 0.81) * 4.4 : 0,
+        );
+
+        const h = clamp01(
+          soilBase * 0.44 +
+            mossPatch * 0.24 +
+            rootRidge * 0.18 +
+            microLoam * 0.1 +
+            Math.min(0.14, pineNeedle * 0.14),
+        );
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.58 + h * 0.42);
+        roughBuf[pIdx] = clamp01(0.84 + (1 - mossPatch) * 0.1);
+
+        // Rich woodland forest floor: dark humus -> verdant moss -> pine needle litter -> subtle fallen leaves
+        let r = 58 + soilBase * 28 + microLoam * 10;
+        let g = 50 + soilBase * 26 + microLoam * 9;
+        let b = 33 + soilBase * 15 + microLoam * 6;
+
+        // Soft mossy cushions
+        r = r * (1 - mossPatch * 0.68) + (54 + mossPatch * 28) * (mossPatch * 0.68);
+        g = g * (1 - mossPatch * 0.68) + (94 + mossPatch * 38) * (mossPatch * 0.68);
+        b = b * (1 - mossPatch * 0.68) + (36 + mossPatch * 14) * (mossPatch * 0.68);
+
+        // Warm russet fallen leaf pocket shading
+        r = r * (1 - leafBed * 0.28) + 92 * (leafBed * 0.28);
+        g = g * (1 - leafBed * 0.28) + 64 * (leafBed * 0.28);
+        b = b * (1 - leafBed * 0.28) + 34 * (leafBed * 0.28);
+
+        // Pine needle litter
+        if (pineNeedle > 0.1) {
+          const pn = Math.min(0.55, pineNeedle * 0.55);
+          r = r * (1 - pn) + 96 * pn;
+          g = g * (1 - pn) + 68 * pn;
+          b = b * (1 - pn) + 36 * pn;
+        }
+
+        // Exposed tree roots
+        if (rootRidge > 0.15) {
+          const rt = rootRidge * 0.6;
+          r = r * (1 - rt) + 80 * rt;
+          g = g * (1 - rt) + 58 * rt;
+          b = b * (1 - rt) + 38 * rt;
+        }
+
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(r);
+        albedo[idx + 1] = clampByte(g);
+        albedo[idx + 2] = clampByte(b);
+        albedo[idx + 3] = 255;
+      }
+    }
+  } else {
+    // 'mud': Churned wet & dry clay-silt terrain with glossy waterlogged pockets & cracked dry crowns
+    normalStrength = 4.8;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const pIdx = y * size + x;
+
+        const wU = fract(u + (fbmPeriodic(u, v, 4, 2, 71) - 0.5) * 0.12);
+        const wV = fract(v + (fbmPeriodic(u, v, 4, 2, 89) - 0.5) * 0.12);
+        const basin = fbmPeriodic(wU, wV, 4, 4, 313);
+        const clod = voronoiF1F2Periodic(wU, wV, 16, 421);
+        const fineSilt = valueNoisePeriodic(u, v, 84, 519);
+
+        // Depressions collect dark glossy mud water; high mounds dry out matte
+        const wetness = 1 - smoothstep(0.38, 0.64, basin);
+        const clodLift = smoothstep(0.03, 0.25, clod.edge) * (1 - wetness * 0.65);
+
+        const h = clamp01(basin * 0.62 + clodLift * 0.28 + fineSilt * 0.1);
+        height[pIdx] = h;
+        aoBuf[pIdx] = clamp01(0.48 + smoothstep(0.0, 0.14, clod.edge) * 0.24 + h * 0.28);
+        // Dramatic wet/dry PBR contrast: glossy puddles vs dry baked ridges
+        roughBuf[pIdx] = clamp01(0.88 * (1 - wetness) + 0.14 * wetness);
+
+        // Dark espresso-chocolate wet silt vs lighter taupe dry crust
+        const dryR = 114 + clodLift * 24 + fineSilt * 12;
+        const dryG = 88 + clodLift * 18 + fineSilt * 9;
+        const dryB = 62 + clodLift * 12 + fineSilt * 7;
+
+        const wetR = 38 + fineSilt * 8;
+        const wetG = 29 + fineSilt * 6;
+        const wetB = 20 + fineSilt * 5;
+
+        const idx = pIdx * 4;
+        albedo[idx] = clampByte(dryR * (1 - wetness) + wetR * wetness);
+        albedo[idx + 1] = clampByte(dryG * (1 - wetness) + wetG * wetness);
+        albedo[idx + 2] = clampByte(dryB * (1 - wetness) + wetB * wetness);
+        albedo[idx + 3] = 255;
+      }
+    }
+  }
+
+  const { normal, orm } = buildNormalAndOrmBuffers(
+    size,
+    height,
+    normalStrength,
+    0.75,
+    0.2,
+    roughBuf,
+    aoBuf,
+    metalBuf,
+  );
+  return { size, albedo, height, normal, orm };
+}
+
 export class AssetManager {
   public readonly scene: Scene;
   private readonly isSoftwareGl: boolean;
   private textures: BaseTexture[] = [];
   private materials: PBRMaterial[] = [];
+  private envCubeCache: Partial<Record<SkyAtmospherePreset, RawCubeTexture>> = {};
 
   public envCubeTex!: RawCubeTexture;
 
@@ -107,6 +804,11 @@ export class AssetManager {
 
   public gravelAlbedo!: RawTexture;
   public gravelNormal!: RawTexture;
+  public gravelOrm!: RawTexture;
+
+  public mudAlbedo!: RawTexture;
+  public mudNormal!: RawTexture;
+  public mudOrm!: RawTexture;
 
   public terrainAlbedo!: RawTexture;
   public terrainNormal!: RawTexture;
@@ -147,6 +849,7 @@ export class AssetManager {
     this.createConcretePBR();
     this.createWoodPBR();
     this.createGravelPBR();
+    this.createMudPBR();
     this.createTerrainPBR();
     this.createBarkPBR();
     this.createRockPBR();
@@ -161,6 +864,68 @@ export class AssetManager {
     return t;
   }
 
+  private uploadSurfaceMaps(
+    name: string,
+    maps: SurfaceTextureMaps,
+    uScale = 1,
+    vScale = 1,
+  ): { albedo: RawTexture; normal: RawTexture; orm: RawTexture } {
+    const aniso = this.isSoftwareGl ? 1 : 16;
+
+    const albedo = this.reg(
+      RawTexture.CreateRGBATexture(
+        maps.albedo,
+        maps.size,
+        maps.size,
+        this.scene,
+        true,
+        false,
+        Texture.TRILINEAR_SAMPLINGMODE,
+      ),
+    );
+    albedo.name = `${name}_albedo`;
+    albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
+    albedo.uScale = uScale;
+    albedo.vScale = vScale;
+    albedo.anisotropicFilteringLevel = aniso;
+
+    const normal = this.reg(
+      RawTexture.CreateRGBATexture(
+        maps.normal,
+        maps.size,
+        maps.size,
+        this.scene,
+        true,
+        false,
+        Texture.TRILINEAR_SAMPLINGMODE,
+      ),
+    );
+    normal.name = `${name}_normal`;
+    normal.wrapU = normal.wrapV = Texture.WRAP_ADDRESSMODE;
+    normal.uScale = uScale;
+    normal.vScale = vScale;
+    normal.anisotropicFilteringLevel = aniso;
+
+    const orm = this.reg(
+      RawTexture.CreateRGBATexture(
+        maps.orm,
+        maps.size,
+        maps.size,
+        this.scene,
+        true,
+        false,
+        Texture.TRILINEAR_SAMPLINGMODE,
+      ),
+    );
+    orm.name = `${name}_orm`;
+    orm.wrapU = orm.wrapV = Texture.WRAP_ADDRESSMODE;
+    orm.uScale = uScale;
+    orm.vScale = vScale;
+    orm.anisotropicFilteringLevel = aniso;
+
+    return { albedo, normal, orm };
+  }
+
   private buildNormalAndOrmFromHeight(
     name: string,
     size: number,
@@ -169,43 +934,13 @@ export class AssetManager {
     roughBase: number,
     roughVar: number,
   ): { normal: RawTexture; orm: RawTexture } {
-    const nBuf = new Uint8Array(size * size * 4);
-    const ormBuf = new Uint8Array(size * size * 4);
-
-    for (let y = 0; y < size; y++) {
-      const ym = (y - 1 + size) % size;
-      const yp = (y + 1) % size;
-      for (let x = 0; x < size; x++) {
-        const xm = (x - 1 + size) % size;
-        const xp = (x + 1) % size;
-
-        const hL = height[y * size + xm];
-        const hR = height[y * size + xp];
-        const hU = height[ym * size + x];
-        const hD = height[yp * size + x];
-
-        const dx = (hR - hL) * strength;
-        const dy = (hD - hU) * strength;
-        const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-        const nx = -dx * invLen;
-        const ny = -dy * invLen;
-        const nz = invLen;
-
-        const idx = (y * size + x) * 4;
-        nBuf[idx] = clampByte((nx * 0.5 + 0.5) * 255);
-        nBuf[idx + 1] = clampByte((ny * 0.5 + 0.5) * 255);
-        nBuf[idx + 2] = clampByte((nz * 0.5 + 0.5) * 255);
-        nBuf[idx + 3] = 255;
-
-        const h = height[y * size + x];
-        const ao = clampByte((0.68 + h * 0.32) * 255);
-        const rough = clampByte((roughBase + (1 - h) * roughVar) * 255);
-        ormBuf[idx] = ao; // R: AO
-        ormBuf[idx + 1] = rough; // G: Roughness
-        ormBuf[idx + 2] = 0; // B: Metallic
-        ormBuf[idx + 3] = 255;
-      }
-    }
+    const { normal: nBuf, orm: ormBuf } = buildNormalAndOrmBuffers(
+      size,
+      height,
+      strength,
+      roughBase,
+      roughVar,
+    );
 
     const normal = this.reg(
       RawTexture.CreateRGBATexture(
@@ -241,395 +976,100 @@ export class AssetManager {
   }
 
   private createEnvironmentReflection(): void {
-    // Procedural 6-face sky/sun/forest-ground IBL cubemap for realistic PBR reflections
-    const s = 32;
-    const sunDir = { x: 0.45, y: 0.78, z: 0.42 };
-    const faces: Uint8Array[] = [];
+    this.setAtmospherePreset('forest', new Vector3(0.45, 0.78, 0.42));
+  }
 
-    const dirForFace = (face: number, u: number, v: number) => {
-      switch (face) {
-        case 0: return { x: 1, y: -v, z: -u }; // +X
-        case 1: return { x: -1, y: -v, z: u }; // -X
-        case 2: return { x: u, y: 1, z: v }; // +Y
-        case 3: return { x: u, y: -1, z: -v }; // -Y
-        case 4: return { x: u, y: -v, z: 1 }; // +Z
-        default: return { x: -u, y: -v, z: -1 }; // -Z
-      }
-    };
-
-    for (let f = 0; f < 6; f++) {
-      const buf = new Uint8Array(s * s * 4);
-      for (let y = 0; y < s; y++) {
-        const v = (y / (s - 1)) * 2 - 1;
-        for (let x = 0; x < s; x++) {
-          const u = (x / (s - 1)) * 2 - 1;
-          const d = dirForFace(f, u, v);
-          const len = Math.hypot(d.x, d.y, d.z) || 1;
-          const dx = d.x / len;
-          const dy = d.y / len;
-          const dz = d.z / len;
-
-          let r = 0;
-          let g = 0;
-          let b = 0;
-          if (dy >= 0) {
-            // Sky gradient (warm horizon haze -> rich sky blue zenith)
-            const t = Math.pow(dy, 0.55);
-            r = (1 - t) * 218 + t * 65;
-            g = (1 - t) * 224 + t * 135;
-            b = (1 - t) * 214 + t * 215;
-
-            // Sun disc & corona glow
-            const dotSun = Math.max(0, dx * sunDir.x + dy * sunDir.y + dz * sunDir.z);
-            const sunBoost = Math.pow(dotSun, 26) * 140 + Math.pow(dotSun, 4) * 32;
-            r += sunBoost * 1.05;
-            g += sunBoost * 0.96;
-            b += sunBoost * 0.78;
-          } else {
-            // Forest ground & canopy bounce below horizon
-            const t = Math.min(1, -dy * 1.6);
-            r = (1 - t) * 140 + t * 44;
-            g = (1 - t) * 145 + t * 58;
-            b = (1 - t) * 125 + t * 34;
-          }
-
-          const idx = (y * s + x) * 4;
-          buf[idx] = clampByte(r);
-          buf[idx + 1] = clampByte(g);
-          buf[idx + 2] = clampByte(b);
-          buf[idx + 3] = 255;
-        }
-      }
-      faces.push(buf);
+  public setAtmospherePreset(
+    preset: SkyAtmospherePreset,
+    sunDirToSky: Vector3,
+  ): void {
+    const cached = this.envCubeCache[preset];
+    if (cached) {
+      this.envCubeTex = cached;
+      this.scene.environmentTexture = cached;
+      this.scene.environmentIntensity = preset === 'city' ? 0.92 : 0.88;
+      return;
     }
 
-    this.envCubeTex = this.reg(
-      new RawCubeTexture(
-        this.scene,
-        faces,
-        s,
-        Engine.TEXTUREFORMAT_RGBA,
-        Engine.TEXTURETYPE_UNSIGNED_BYTE,
-        true,
-      ),
+    const size = this.isSoftwareGl ? 32 : 64;
+    const faces = generateAtmosphereCubeFaces(size, preset, {
+      x: sunDirToSky.x,
+      y: sunDirToSky.y,
+      z: sunDirToSky.z,
+    });
+
+    const cube = new RawCubeTexture(
+      this.scene,
+      faces,
+      size,
+      Engine.TEXTUREFORMAT_RGBA,
+      Engine.TEXTURETYPE_UNSIGNED_BYTE,
+      true,
     );
-    this.envCubeTex.name = 'forestEnvCube';
-    this.scene.environmentTexture = this.envCubeTex;
-    this.scene.environmentIntensity = 0.85;
+    cube.name = `envCube_${preset}`;
+    this.envCubeCache[preset] = cube;
+    this.textures.push(cube);
+    this.envCubeTex = cube;
+    this.scene.environmentTexture = cube;
+    this.scene.environmentIntensity = preset === 'city' ? 0.92 : 0.88;
+  }
+
+  private surfaceResolution(): number {
+    return this.isSoftwareGl ? 512 : 1024;
   }
 
   private createDirtPBR(): void {
-    const size = this.isSoftwareGl ? 256 : 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-
-        // Multi-scale soil grain + fine pebbles (zero oversized dots!)
-        const coarse = fbmPeriodic(u, v, 4, 3, 11);
-        const fine = fbmPeriodic(u, v, 16, 3, 37);
-        const grit = valueNoisePeriodic(u, v, 96, 73);
-        const micro = valueNoisePeriodic(u, v, 192, 91);
-
-        // Longitudinal racing tire ruts along U (0.31 & 0.69) + subtle tire tread ripple
-        const distRut1 = Math.abs(u - 0.31);
-        const distRut2 = Math.abs(u - 0.69);
-        const rut =
-          Math.exp(-(distRut1 * distRut1) / 0.008) +
-          Math.exp(-(distRut2 * distRut2) / 0.008);
-        const shoulderDry = Math.pow(Math.abs(u - 0.5) * 2, 2.2);
-
-        const pebble = grit > 0.86 ? (grit - 0.86) * 4.5 : 0;
-        const h = Math.max(
-          0,
-          Math.min(1, coarse * 0.4 + fine * 0.35 + micro * 0.25 + pebble * 0.25 - rut * 0.14),
-        );
-        height[y * size + x] = h;
-
-        // Natural earthy brown palette: compacted darker racing groove + warm dusty edges
-        let r = 104 + coarse * 26 + fine * 14 + micro * 8;
-        let g = 76 + coarse * 20 + fine * 11 + micro * 6;
-        let b = 52 + coarse * 14 + fine * 8 + micro * 5;
-
-        // Compacted damp groove shading
-        r -= rut * 22;
-        g -= rut * 17;
-        b -= rut * 12;
-
-        // Lighter dry outer shoulder soil
-        r += shoulderDry * 20;
-        g += shoulderDry * 16;
-        b += shoulderDry * 11;
-
-        // Tiny scattered granite flecks
-        if (pebble > 0.15) {
-          r += 24;
-          g += 22;
-          b += 19;
-        }
-
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(r);
-        albedoBuf[idx + 1] = clampByte(g);
-        albedoBuf[idx + 2] = clampByte(b);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.dirtAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(
-        albedoBuf,
-        size,
-        size,
-        this.scene,
-        true,
-        false,
-        Texture.TRILINEAR_SAMPLINGMODE,
-      ),
-    );
-    this.dirtAlbedo.wrapU = this.dirtAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.dirtAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 8;
-
-    const { normal, orm } = this.buildNormalAndOrmFromHeight('dirt', size, height, 3.2, 0.72, 0.24);
+    const maps = generateSurfaceTextureMaps('dirt', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('dirt', maps);
+    this.dirtAlbedo = albedo;
     this.dirtNormal = normal;
     this.dirtOrm = orm;
   }
 
   private createAsphaltPBR(): void {
-    const size = this.isSoftwareGl ? 256 : 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-
-        // Multi-frequency aggregate stone chips + bitumen binder
-        const stoneNoise = voronoi2Periodic(u, v, 36, 17);
-        const microGrain = valueNoisePeriodic(u, v, 128, 43);
-        const finePebble = fbmPeriodic(u, v, 24, 3, 59);
-
-        // Stone chips sit slightly proud of bitumen binder
-        const stoneChip = stoneNoise.dist < 0.65 ? (0.65 - stoneNoise.dist) * 1.5 : 0;
-        const h = Math.min(1, Math.max(0, 0.35 + stoneChip * 0.45 + microGrain * 0.15 + finePebble * 0.12));
-        height[y * size + x] = h;
-
-        // Rich dark asphalt palette with varying stone tones (basalt, limestone, flint)
-        let baseTone = 38 + microGrain * 18 + finePebble * 12;
-        if (stoneChip > 0.1) {
-          const chipTint = (stoneNoise.id * 100) % 24;
-          baseTone += 20 + chipTint;
-        }
-
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(baseTone);
-        albedoBuf[idx + 1] = clampByte(baseTone + 1);
-        albedoBuf[idx + 2] = clampByte(baseTone + 3);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.asphaltAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
-    );
-    this.asphaltAlbedo.wrapU = this.asphaltAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.asphaltAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 16;
-
-    const { normal, orm } = this.buildNormalAndOrmFromHeight('asphalt', size, height, 4.2, 0.78, 0.16);
+    const maps = generateSurfaceTextureMaps('asphalt', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('asphalt', maps);
+    this.asphaltAlbedo = albedo;
     this.asphaltNormal = normal;
     this.asphaltOrm = orm;
   }
 
   private createConcretePBR(): void {
-    const size = this.isSoftwareGl ? 256 : 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-
-        // Brushed cement surface texture + micro pits + aggregate specks
-        const cementGrain = fbmPeriodic(u * 2.0, v * 0.5, 32, 3, 83);
-        const microPit = valueNoisePeriodic(u, v, 96, 97);
-        const aggregate = voronoi2Periodic(u, v, 28, 103);
-
-        const pit = microPit < 0.12 ? (0.12 - microPit) * 5.0 : 0;
-        const aggSpeck = aggregate.dist < 0.2 ? (0.2 - aggregate.dist) * 2.0 : 0;
-
-        const h = Math.min(1, Math.max(0, 0.5 + cementGrain * 0.3 - pit * 0.4 + aggSpeck * 0.2));
-        height[y * size + x] = h;
-
-        // Architectural concrete neutral light grey
-        let tone = 158 + cementGrain * 28 - pit * 45;
-        if (aggSpeck > 0.1) {
-          tone -= 25;
-        }
-
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(tone);
-        albedoBuf[idx + 1] = clampByte(tone - 1);
-        albedoBuf[idx + 2] = clampByte(tone - 4);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.concreteAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
-    );
-    this.concreteAlbedo.wrapU = this.concreteAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.concreteAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 16;
-
-    const { normal, orm } = this.buildNormalAndOrmFromHeight('concrete', size, height, 3.8, 0.68, 0.22);
+    const maps = generateSurfaceTextureMaps('concrete', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('concrete', maps);
+    this.concreteAlbedo = albedo;
     this.concreteNormal = normal;
     this.concreteOrm = orm;
   }
 
   private createWoodPBR(): void {
-    const size = this.isSoftwareGl ? 256 : 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-    const planks = 8;
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      const plankIdx = Math.floor(v * planks);
-      const localV = fract(v * planks);
-      const seam = localV < 0.045 || localV > 0.955;
-      const plankTone = 0.86 + hash2Periodic(plankIdx, 3, 32, 55) * 0.28;
-
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        // Stretched wood grain along U
-        const grain = fbmPeriodic(u * 0.35 + plankIdx * 0.21, v * 4.5, 16, 3, 41);
-        const knot = Math.exp(-(((u - 0.35 - (plankIdx % 3) * 0.2) * 8) ** 2 + ((localV - 0.5) * 3.5) ** 2));
-
-        let h = seam ? 0.08 : 0.48 + grain * 0.42 - knot * 0.15;
-        // Nail heads near plank ends
-        const nail1 = Math.hypot((u - 0.06) * 20, (localV - 0.5) * 3) < 0.35;
-        const nail2 = Math.hypot((u - 0.94) * 20, (localV - 0.5) * 3) < 0.35;
-        if (nail1 || nail2) h = 0.92;
-
-        height[y * size + x] = h;
-
-        let r = (118 + grain * 42) * plankTone;
-        let g = (84 + grain * 30) * plankTone;
-        let b = (56 + grain * 20) * plankTone;
-
-        if (seam) {
-          r *= 0.28;
-          g *= 0.28;
-          b *= 0.28;
-        } else if (nail1 || nail2) {
-          r = 72;
-          g = 76;
-          b = 82;
-        }
-
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(r);
-        albedoBuf[idx + 1] = clampByte(g);
-        albedoBuf[idx + 2] = clampByte(b);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.woodAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
-    );
-    this.woodAlbedo.wrapU = this.woodAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.woodAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 8;
-
-    const { normal, orm } = this.buildNormalAndOrmFromHeight('wood', size, height, 3.6, 0.7, 0.2);
+    const maps = generateSurfaceTextureMaps('wood', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('wood', maps);
+    this.woodAlbedo = albedo;
     this.woodNormal = normal;
     this.woodOrm = orm;
   }
 
   private createGravelPBR(): void {
-    const size = 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const cell = fbmPeriodic(u, v, 24, 3, 67);
-        const chip = valueNoisePeriodic(u, v, 64, 88);
-        const h = Math.min(1, Math.max(0, cell * 0.55 + chip * 0.45));
-        height[y * size + x] = h;
-
-        const tone = 92 + cell * 52 + chip * 38;
-        const warm = chip > 0.65 ? 12 : 0;
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(tone + warm);
-        albedoBuf[idx + 1] = clampByte(tone + warm * 0.6);
-        albedoBuf[idx + 2] = clampByte(tone - 6);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.gravelAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
-    );
-    this.gravelAlbedo.wrapU = this.gravelAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.gravelAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 8;
-    const { normal } = this.buildNormalAndOrmFromHeight('gravel', size, height, 4.5, 0.88, 0.1);
+    const maps = generateSurfaceTextureMaps('gravel', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('gravel', maps);
+    this.gravelAlbedo = albedo;
     this.gravelNormal = normal;
+    this.gravelOrm = orm;
+  }
+
+  private createMudPBR(): void {
+    const maps = generateSurfaceTextureMaps('mud', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('mud', maps);
+    this.mudAlbedo = albedo;
+    this.mudNormal = normal;
+    this.mudOrm = orm;
   }
 
   private createTerrainPBR(): void {
-    const size = this.isSoftwareGl ? 256 : 512;
-    const albedoBuf = new Uint8Array(size * size * 4);
-    const height = new Float32Array(size * size);
-
-    for (let y = 0; y < size; y++) {
-      const v = y / size;
-      for (let x = 0; x < size; x++) {
-        const u = x / size;
-        const moss = fbmPeriodic(u, v, 6, 4, 123);
-        const blades = valueNoisePeriodic(u, v, 48, 211);
-        const needle = valueNoisePeriodic(u * 1.4, v * 0.8, 72, 309);
-        const h = Math.min(1, Math.max(0, moss * 0.5 + blades * 0.35 + needle * 0.15));
-        height[y * size + x] = h;
-
-        // Rich woodland palette: mossy olive grass + pine needle humus patches
-        const humus = Math.max(0, 0.44 - moss) * 2.1;
-        let r = 56 + moss * 44 + blades * 18 + humus * 38;
-        let g = 86 + moss * 52 + blades * 24 - humus * 18;
-        let b = 38 + moss * 22 + blades * 10 - humus * 6;
-
-        if (needle > 0.82) {
-          r += 22;
-          g += 10;
-        }
-
-        const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(r);
-        albedoBuf[idx + 1] = clampByte(g);
-        albedoBuf[idx + 2] = clampByte(b);
-        albedoBuf[idx + 3] = 255;
-      }
-    }
-
-    this.terrainAlbedo = this.reg(
-      RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
-    );
-    this.terrainAlbedo.wrapU = this.terrainAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    this.terrainAlbedo.uScale = 64;
-    this.terrainAlbedo.vScale = 64;
-    this.terrainAlbedo.anisotropicFilteringLevel = this.isSoftwareGl ? 1 : 8;
-
-    const { normal, orm } = this.buildNormalAndOrmFromHeight('terrain', size, height, 3.6, 0.85, 0.12);
-    normal.uScale = 64;
-    normal.vScale = 64;
-    orm.uScale = 64;
-    orm.vScale = 64;
+    const maps = generateSurfaceTextureMaps('forestFloor', this.surfaceResolution());
+    const { albedo, normal, orm } = this.uploadSurfaceMaps('terrain', maps, 64, 64);
+    this.terrainAlbedo = albedo;
     this.terrainNormal = normal;
     this.terrainOrm = orm;
   }

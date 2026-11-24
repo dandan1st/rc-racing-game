@@ -12,6 +12,7 @@ import {
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from './TrackGenerator';
 import { DirtShaderPlugin } from './DirtShaderPlugin';
+import { CloudShadowPlugin, CloudShadowUniformState } from '../environments/CloudShadowPlugin';
 import type { GraphicsQuality, SurfaceType, TrackSample } from '../types/game';
 
 export interface BuiltTrackVisuals {
@@ -32,6 +33,7 @@ function buildSurfaceRibbon(
   widthScale = 1.0,
   yOffset = 0.04,
   vScale = 0.28,
+  isShoulder = false,
 ): Mesh {
   const positions: number[] = [];
   const indices: number[] = [];
@@ -49,12 +51,20 @@ function buildSurfaceRibbon(
     for (let c = 0; c < cols; c++) {
       const uNorm = c / (cols - 1);
       const latFactor = (uNorm - 0.5) * 2;
-      const lat = latFactor * halfW;
-      const crown = s.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(Math.abs(latFactor), 2.2)) * 0.075;
+      const absLat = Math.abs(latFactor);
+      const edgeNoise = isShoulder
+        ? 1.0 + Math.sin(s.distance * 0.72 + latFactor * 5.3) * 0.065
+        : 1.0;
+      const lat = latFactor * halfW * edgeNoise;
+      const crown = s.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLat, 2.2)) * 0.075;
+      const shoulderApronDrop =
+        isShoulder && !s.isBridge && absLat > 0.76
+          ? -Math.pow((absLat - 0.76) / 0.24, 1.5) * 0.085
+          : 0;
 
-      const px = s.position.x + s.right.x * lat + s.up.x * (yOffset + crown);
-      const py = s.position.y + s.right.y * lat + s.up.y * (yOffset + crown);
-      const pz = s.position.z + s.right.z * lat + s.up.z * (yOffset + crown);
+      const px = s.position.x + s.right.x * lat + s.up.x * (yOffset + crown + shoulderApronDrop);
+      const py = s.position.y + s.right.y * lat + s.up.y * (yOffset + crown + shoulderApronDrop);
+      const pz = s.position.z + s.right.z * lat + s.up.z * (yOffset + crown + shoulderApronDrop);
 
       positions.push(px, py, pz);
       uvs.push(uNorm, vCoord);
@@ -93,6 +103,7 @@ export function buildTrackVisuals(
   assets: AssetManager,
   shadowGenerator: ShadowGenerator | null,
   quality: GraphicsQuality,
+  cloudShadow?: CloudShadowUniformState,
 ): BuiltTrackVisuals {
   const root = new TransformNode('trackVisuals', scene);
   const meshes: Mesh[] = [];
@@ -127,33 +138,38 @@ export function buildTrackVisuals(
     metallicTex: assets.woodOrm,
     color: Color3.White(),
     roughness: 1.0,
-    metallic: 0.05,
+    metallic: 0.08,
   });
+  new DirtShaderPlugin(woodMat, 'wood');
 
   const gravelMat = assets.createPBRMaterial('trackGravelMat', {
     albedoTex: assets.gravelAlbedo,
     bumpTex: assets.gravelNormal,
+    metallicTex: assets.gravelOrm,
     color: Color3.White(),
-    roughness: 0.9,
-    metallic: 0.03,
+    roughness: 1.0,
+    metallic: 0.02,
   });
   new DirtShaderPlugin(gravelMat, 'gravel');
 
+  const isPavedTrack = track.samples.some((s) => s.surface === 'asphalt' || s.surface === 'concrete');
   const shoulderMat = assets.createPBRMaterial('trackShoulderMat', {
-    albedoTex: assets.dirtAlbedo,
-    bumpTex: assets.dirtNormal,
-    color: new Color3(0.75, 0.72, 0.65),
-    roughness: 0.96,
+    albedoTex: isPavedTrack ? assets.concreteAlbedo : assets.dirtAlbedo,
+    bumpTex: isPavedTrack ? assets.concreteNormal : assets.dirtNormal,
+    metallicTex: isPavedTrack ? assets.concreteOrm : assets.dirtOrm,
+    color: isPavedTrack ? new Color3(0.68, 0.7, 0.72) : new Color3(0.95, 0.92, 0.88),
+    roughness: 1.0,
     metallic: 0.0,
   });
-  new DirtShaderPlugin(shoulderMat, 'shoulder');
+  new DirtShaderPlugin(shoulderMat, isPavedTrack ? 'concrete' : 'shoulder');
 
   const timberDarkMat = assets.createPBRMaterial('timberDarkMat', {
     albedoTex: assets.woodAlbedo,
     bumpTex: assets.woodNormal,
+    metallicTex: assets.woodOrm,
     color: new Color3(0.65, 0.56, 0.48),
-    roughness: 0.86,
-    metallic: 0.02,
+    roughness: 0.92,
+    metallic: 0.04,
   });
 
   const curbRedMat = assets.createPBRMaterial('curbRedMat', {
@@ -168,8 +184,9 @@ export function buildTrackVisuals(
   });
   const rampTrimMat = assets.createPBRMaterial('rampTrimMat', {
     albedoTex: assets.woodAlbedo,
+    bumpTex: assets.woodNormal,
     color: new Color3(0.95, 0.68, 0.16),
-    roughness: 0.6,
+    roughness: 0.62,
     metallic: 0.06,
   });
   const tireBarrierBlackMat = assets.createPBRMaterial('tireBarrierBlack', {
@@ -195,18 +212,20 @@ export function buildTrackVisuals(
     bumpTex: assets.asphaltNormal,
     metallicTex: assets.asphaltOrm,
     color: Color3.White(),
-    roughness: 0.82,
-    metallic: 0.04,
+    roughness: 1.0,
+    metallic: 0.03,
   });
+  new DirtShaderPlugin(asphaltMat, 'asphalt');
 
   const concreteMat = assets.createPBRMaterial('trackConcreteMat', {
     albedoTex: assets.concreteAlbedo,
     bumpTex: assets.concreteNormal,
     metallicTex: assets.concreteOrm,
     color: Color3.White(),
-    roughness: 0.72,
-    metallic: 0.05,
+    roughness: 1.0,
+    metallic: 0.03,
   });
+  new DirtShaderPlugin(concreteMat, 'concrete');
 
   materials.push(
     dirtMat,
@@ -224,6 +243,12 @@ export function buildTrackVisuals(
     tireBarrierWhiteMat,
   );
 
+  if (cloudShadow) {
+    for (const mat of materials) {
+      new CloudShadowPlugin(mat, cloudShadow, 1.0);
+    }
+  }
+
   // 1. Track Shoulders & Road Surface Ribbons
   const samples = track.samples;
   registerMesh(
@@ -235,9 +260,10 @@ export function buildTrackVisuals(
       true,
       scene,
       shoulderMat,
-      1.18,
-      0.015,
+      1.28,
+      0.018,
       0.24,
+      true,
     ),
   );
 
@@ -429,6 +455,48 @@ export function buildTrackVisuals(
     }
   }
 
+  // 4b. Non-colliding 1:10 scale angular pebbles & soil clods along dirt/gravel track shoulders
+  if (quality !== 'low') {
+    const pebbleProto = MeshBuilder.CreatePolyhedron('protoShoulderPebble', { type: 1, size: 0.14 }, scene);
+    pebbleProto.scaling.set(1.25, 0.52, 0.95);
+    pebbleProto.material = gravelMat;
+    pebbleProto.isVisible = false;
+    pebbleProto.isPickable = false;
+    meshes.push(pebbleProto);
+
+    const clodProto = MeshBuilder.CreatePolyhedron('protoShoulderClod', { type: 2, size: 0.15 }, scene);
+    clodProto.scaling.set(1.15, 0.45, 1.05);
+    clodProto.material = dirtMat;
+    clodProto.isVisible = false;
+    clodProto.isPickable = false;
+    meshes.push(clodProto);
+
+    let pebbleCount = 0;
+    const step = quality === 'ultra' ? 2 : 3;
+    for (let i = 0; i < samples.length && pebbleCount < 240; i += step) {
+      const s = samples[i];
+      if (s.isBridge || s.isRamp) continue;
+      if (s.surface !== 'dirt' && s.surface !== 'gravel') continue;
+      const halfW = s.width * 0.5;
+      const hash = Math.abs(Math.sin(i * 12.9898 + 4.1414) * 43758.5453) % 1;
+      const side = i % 2 === 0 ? 1 : -1;
+      const lat = side * (halfW + 0.34 + hash * 0.88);
+      const px = s.position.x + s.right.x * lat;
+      const pz = s.position.z + s.right.z * lat;
+      const py = s.position.y + s.right.y * lat - 0.03;
+
+      const proto = s.surface === 'gravel' || hash > 0.42 ? pebbleProto : clodProto;
+      const pInst = proto.createInstance(`shStone_${pebbleCount++}`);
+      pInst.parent = root;
+      pInst.position.set(px, py, pz);
+      pInst.rotation.set(0.08, hash * Math.PI * 2, 0.06);
+      const sc = 0.65 + (hash * 7.3 % 0.85);
+      pInst.scaling.scaleInPlace(sc);
+      pInst.isPickable = false;
+      instances.push(pInst);
+    }
+  }
+
   // 5. Road Puddles are constructed & animated by WaterSystem
 
   // 6. Start / Finish Line + Steel Truss Gantry + Countdown Lights
@@ -458,6 +526,10 @@ export function buildTrackVisuals(
     metallic: 0.0,
   });
   materials.push(gridMat);
+  if (cloudShadow) {
+    new CloudShadowPlugin(checkMat, cloudShadow, 1.0);
+    new CloudShadowPlugin(gridMat, cloudShadow, 1.0);
+  }
   for (let g = 0; g < 4; g++) {
     const rowDist = track.wrapDistance(-4.5 - Math.floor(g / 2) * 3.8);
     const lat = (g % 2 === 0 ? -1 : 1) * 2.2;

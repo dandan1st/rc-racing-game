@@ -16,6 +16,7 @@ import { AssetManager } from '../core/AssetManager';
 import { buildForestTerrain, TerrainVisuals } from './TerrainGenerator';
 import { buildForestVegetation, VegetationResult } from './VegetationGenerator';
 import { EnvironmentEffects } from './EnvironmentEffects';
+import { createDefaultCloudShadowState } from './CloudShadowPlugin';
 import type { WindUniformState } from './VegetationWindPlugin';
 import type { WindSample } from './WindSystem';
 import type { PuddleSplashEvent } from './WaterSystem';
@@ -61,6 +62,7 @@ export class EnvironmentManager {
     // 1. Key Sunlight (aligned with ProceduralSky sun disc & AssetManager cubemap)
     const sunDirFromSky = new Vector3(-0.45, -0.78, -0.42).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
+    assets.setAtmospherePreset('forest', sunDirToSky);
     const baseSunIntensity = 2.95;
 
     const sunLight = new DirectionalLight('forestSunLight', sunDirFromSky, scene);
@@ -192,14 +194,22 @@ export class EnvironmentManager {
       timeSec: 0,
       windVec: new Vector3(0.5, 0.6, 0.3),
     };
+    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || renderQuality === 'low');
 
-    const terrain: TerrainVisuals = buildForestTerrain(track, scene, assets, renderQuality);
+    const terrain: TerrainVisuals = buildForestTerrain(
+      track,
+      scene,
+      assets,
+      renderQuality,
+      sharedCloudShadow,
+    );
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
       assets,
       shadowGenerator,
       renderQuality,
+      sharedCloudShadow,
     );
     const vegetation: VegetationResult = buildForestVegetation(
       track,
@@ -209,6 +219,7 @@ export class EnvironmentManager {
       renderQuality,
       isSoftwareGl,
       sharedWind,
+      sharedCloudShadow,
     );
     const effects = new EnvironmentEffects(
       track,
@@ -219,6 +230,8 @@ export class EnvironmentManager {
       renderQuality,
       isSoftwareGl,
       sharedWind,
+      'forest',
+      sharedCloudShadow,
     );
 
     const env: ActiveEnvironment = {
@@ -227,7 +240,7 @@ export class EnvironmentManager {
       effects,
       update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
-        sunLight.intensity = baseSunIntensity * res.cloudShadow;
+        sunLight.intensity = baseSunIntensity * (0.94 + 0.06 * res.cloudShadow);
         if (useShadows && !isCascaded) {
           sunLight.position.set(focusPos.x + 48, focusPos.y + 82, focusPos.z + 42);
         }

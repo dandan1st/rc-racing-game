@@ -10,7 +10,14 @@ import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { GraphicsQuality } from '../types/game';
 import { WindSystem, WindSample } from './WindSystem';
-import { ProceduralSky, computeCloudShadowFactor } from './ProceduralSky';
+import {
+  ProceduralSky,
+  type SkyAtmospherePreset,
+} from './ProceduralSky';
+import {
+  CloudShadowUniformState,
+  computeCloudShadowAt,
+} from './CloudShadowPlugin';
 import { GrassSystem } from './GrassSystem';
 import { WaterSystem, PuddleSplashEvent } from './WaterSystem';
 import type { WindUniformState } from './VegetationWindPlugin';
@@ -39,12 +46,21 @@ export class EnvironmentEffects {
     quality: GraphicsQuality,
     isSoftwareGl: boolean,
     sharedWind: WindUniformState,
+    preset: SkyAtmospherePreset = 'forest',
+    sharedCloudShadow?: CloudShadowUniformState,
   ) {
     this.flagMeshes = flagMeshes;
     this.sharedWind = sharedWind;
 
     this.windSystem = new WindSystem();
-    this.sky = new ProceduralSky(scene, sunDirectionToSky, isSoftwareGl);
+    this.sky = new ProceduralSky(
+      scene,
+      sunDirectionToSky,
+      isSoftwareGl,
+      quality,
+      preset,
+      sharedCloudShadow,
+    );
     this.grass = new GrassSystem(track, scene, sunDirectionToSky, quality, isSoftwareGl);
     this.water = new WaterSystem(track, scene, sunDirectionToSky, isSoftwareGl);
 
@@ -107,6 +123,7 @@ export class EnvironmentEffects {
     this.streamMistPS = new ParticleSystem('streamMist', mistCap, scene);
     this.streamMistPS.particleTexture = assets.particleSoftTex;
     this.streamMistPS.emitter = this.streamMistPivot as unknown as Vector3;
+    this.streamMistPivot.position.set(140, 0.72, 125);
     this.streamMistPS.minEmitBox = new Vector3(-34, 0.0, -7);
     this.streamMistPS.maxEmitBox = new Vector3(34, 0.65, 7);
     this.streamMistPS.color1 = new Color4(0.86, 0.94, 0.96, 0.16);
@@ -154,7 +171,8 @@ export class EnvironmentEffects {
     this.sharedWind.timeSec = elapsedSec;
     this.sharedWind.windVec.copyFrom(this.windSystem.windVector);
 
-    const cloudShadow = computeCloudShadowFactor(elapsedSec);
+    this.sky.update(dt, elapsedSec, wind, focusPos, cameraPos);
+    const cloudShadow = computeCloudShadowAt(focusPos.x, focusPos.z, this.sky.shadowState);
 
     this.emitterPivot.position.set(focusPos.x, focusPos.y, focusPos.z);
 
@@ -163,9 +181,8 @@ export class EnvironmentEffects {
     this.leavesPS.gravity.set(wind.velX * 1.9, -1.45, wind.velZ * 1.9);
     this.streamMistPS.gravity.set(wind.velX * 0.45, 0.14, wind.velZ * 0.45);
 
-    this.sky.update(dt, elapsedSec, wind, focusPos);
-    this.grass.update(elapsedSec, wind, cameraPos, cloudShadow, vehicles);
-    const splashes = this.water.update(elapsedSec, wind, cameraPos, vehicles);
+    this.grass.update(elapsedSec, wind, cameraPos, 1.0, vehicles, this.sky.shadowState);
+    const splashes = this.water.update(elapsedSec, wind, cameraPos, vehicles, this.sky.shadowState);
 
     // Wind-modulated racing flag flutter
     const flutterAmp = 0.08 + wind.strength * 0.09;

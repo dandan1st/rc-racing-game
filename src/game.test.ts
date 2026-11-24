@@ -14,7 +14,11 @@ import { AIDriver, DEFAULT_AI_CONFIGS } from './ai/AIDriver';
 import { computeWindSample, sampleWindAt } from './environments/WindSystem';
 import { generateGrassPlacements } from './environments/GrassSystem';
 import { detectPuddleSplashes, PuddleSplashState } from './environments/WaterSystem';
-import { computeCloudShadowFactor } from './environments/ProceduralSky';
+import { computeCloudShadowFactor, ProceduralSky } from './environments/ProceduralSky';
+import {
+  computeCloudShadowAt,
+  createDefaultCloudShadowState,
+} from './environments/CloudShadowPlugin';
 import { computeStreamAudioGain } from './audio/AudioManager';
 
 test('Forest Rush track generates a valid closed loop with bridge, ramps, and checkpoints', () => {
@@ -342,4 +346,153 @@ test('Procedural RC vehicle geometry builders produce valid outward-normal meshe
     }
   }
 });
+
+test('CloudShadowPlugin computeCloudShadowAt produces bounded spatial shadows that drift with wind', () => {
+  const state = createDefaultCloudShadowState(false);
+  const shiftedState = { ...state, offsetX: state.offsetX + 1.25, offsetY: state.offsetY - 0.85 };
+  const samples = new Set<number>();
+  let driftDiffs = 0;
+
+  for (let x = -120; x <= 120; x += 30) {
+    for (let z = -120; z <= 120; z += 30) {
+      const s = computeCloudShadowAt(x, z, state);
+      const sShifted = computeCloudShadowAt(x, z, shiftedState);
+      assert.ok(
+        s >= 1 - state.shadowStrength - 1e-6 && s <= 1 + 1e-6,
+        `Shadow transmittance out of bounds at (${x},${z}): ${s}`,
+      );
+      samples.add(Math.round(s * 1000));
+      if (Math.abs(s - sShifted) > 0.01) {
+        driftDiffs++;
+      }
+    }
+  }
+  assert.ok(samples.size > 4, 'Spatial cloud shadow field must vary across world coordinates');
+  assert.ok(driftDiffs > 0, 'Advancing cloud offset must move spatial cloud shadows');
+});
+
+test('ProceduralSky supports forest/city/school presets, quality tiers, camera anchoring, and IBL cubemap faces', async () => {
+  const { NullEngine, Scene, Vector3 } = await import('@babylonjs/core');
+  const { generateAtmosphereCubeFaces } = await import('./core/AssetManager');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+
+  try {
+    const sunDir = new Vector3(0.45, 0.78, 0.42).normalize();
+    for (const preset of ['forest', 'city', 'school'] as const) {
+      const quality = preset === 'forest' ? 'ultra' : preset === 'city' ? 'high' : 'low';
+      const sky = new ProceduralSky(scene, sunDir, false, quality, preset);
+      const focusPos = new Vector3(12, 1, 24);
+      const camPos = new Vector3(-8, 16, -15);
+      const wind = computeWindSample(2.5);
+
+      sky.update(0.25, 2.5, wind, focusPos, camPos);
+      assert.equal(sky.skyDome.position.x, camPos.x);
+      assert.equal(sky.skyDome.position.y, camPos.y);
+      assert.equal(sky.cloudDome.position.z, camPos.z);
+      assert.ok(
+        sky.shadowState.offsetX !== 0 || sky.shadowState.offsetY !== 0,
+        'Cloud offset must advance smoothly with wind velocity',
+      );
+      sky.dispose();
+
+      // Verify procedural Rayleigh/cumulus IBL cubemap faces for each biome preset
+      const faces = generateAtmosphereCubeFaces(16, preset, sunDir);
+      assert.equal(faces.length, 6, 'Cubemap must have 6 faces');
+      assert.equal(faces[0].length, 16 * 16 * 4);
+      // Zenith (+Y, face 2) should be distinctly bluer than ground bounce (-Y, face 3)
+      const topCenter = (8 * 16 + 8) * 4;
+      assert.ok(faces[2][topCenter + 2] > faces[3][topCenter + 2], 'Sky zenith must have higher blue channel than ground');
+    }
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('Phase 3 procedural PBR surface generators produce valid albedo, normal, AO, and distinct roughness spectra across all 7 surfaces', async () => {
+  const { generateSurfaceTextureMaps } = await import('./core/AssetManager');
+  const kinds = ['dirt', 'gravel', 'asphalt', 'concrete', 'wood', 'forestFloor', 'mud'] as const;
+  const size = 64;
+
+  for (const kind of kinds) {
+    const maps = generateSurfaceTextureMaps(kind, size);
+    assert.equal(maps.albedo.length, size * size * 4);
+    assert.equal(maps.normal.length, size * size * 4);
+    assert.equal(maps.orm.length, size * size * 4);
+    assert.equal(maps.height.length, size * size);
+
+    let minRough = 255;
+    let maxRough = 0;
+    let minAo = 255;
+    let maxAo = 0;
+    let maxMetal = 0;
+
+    for (let i = 0; i < size * size; i++) {
+      const h = maps.height[i];
+      assert.ok(Number.isFinite(h) && h >= 0 && h <= 1, `${kind} height out of bounds: ${h}`);
+
+      const idx = i * 4;
+      const nx = (maps.normal[idx] / 255) * 2 - 1;
+      const ny = (maps.normal[idx + 1] / 255) * 2 - 1;
+      const nz = (maps.normal[idx + 2] / 255) * 2 - 1;
+      const len = Math.hypot(nx, ny, nz);
+      assert.ok(len > 0.85 && len < 1.15, `${kind} normal unnormalized: ${len}`);
+      assert.ok(nz > 0, `${kind} tangent-space normal +Z should face outward`);
+
+      const ao = maps.orm[idx];
+      const rough = maps.orm[idx + 1];
+      const met = maps.orm[idx + 2];
+      minAo = Math.min(minAo, ao);
+      maxAo = Math.max(maxAo, ao);
+      minRough = Math.min(minRough, rough);
+      maxRough = Math.max(maxRough, rough);
+      maxMetal = Math.max(maxMetal, met);
+    }
+
+    assert.ok(maxRough > minRough, `${kind} roughness should vary spatially`);
+    assert.ok(maxAo > minAo, `${kind} AO should vary spatially`);
+
+    if (kind === 'mud') {
+      assert.ok(minRough < 80, `Mud must include glossy wet pockets (rough < 80), got min=${minRough}`);
+      assert.ok(maxRough > 180, `Mud must include matte dry clods (rough > 180), got max=${maxRough}`);
+    }
+    if (kind === 'wood') {
+      assert.ok(maxMetal > 150, `Wood deck bolts must have metallic highlight in ORM, got ${maxMetal}`);
+    }
+  }
+});
+
+test('DirtShaderPlugin initializes cleanly for all 8 modes and TerrainGenerator preserves drivable track elevation', async () => {
+  const { NullEngine, PBRMaterial, Scene } = await import('@babylonjs/core');
+  const { DirtShaderPlugin } = await import('./tracks/DirtShaderPlugin');
+  const { evaluateForestTerrainHeight } = await import('./environments/TerrainGenerator');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+
+  try {
+    const modes = ['dirt', 'gravel', 'shoulder', 'forestFloor', 'asphalt', 'concrete', 'wood', 'mud', 'urbanGround'] as const;
+    for (const m of modes) {
+      const mat = new PBRMaterial(`testMat_${m}`, scene);
+      const plugin = new DirtShaderPlugin(mat, m);
+      assert.equal(plugin.getClassName(), 'DirtShaderPlugin');
+    }
+
+    const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+    for (let i = 0; i < track.samples.length; i += 10) {
+      const s = track.samples[i];
+      const halfW = s.width * 0.5;
+      const baseH = track.getSurroundingTerrainHeight(s.position.x, s.position.z, s, 0, halfW);
+      const evalH = evaluateForestTerrainHeight(s.position.x, s.position.z, track, s, 0, halfW);
+      assert.equal(evalH, baseH, 'Drivable track centerline elevation must remain strictly untouched');
+    }
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+
 

@@ -17,8 +17,10 @@ import {
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
+import { DirtShaderPlugin } from '../tracks/DirtShaderPlugin';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
+import { CloudShadowPlugin, createDefaultCloudShadowState } from './CloudShadowPlugin';
 import type { WindUniformState } from './VegetationWindPlugin';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
 
@@ -38,6 +40,7 @@ export class SchoolEnvironmentManager {
     // 1. Warm Academic Morning Sunlight
     const sunDirFromSky = new Vector3(-0.4, -0.76, -0.5).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
+    assets.setAtmospherePreset('school', sunDirToSky);
     const baseSunIntensity = 3.0;
 
     const sunLight = new DirectionalLight('schoolSunLight', sunDirFromSky, scene);
@@ -168,13 +171,13 @@ export class SchoolEnvironmentManager {
     schoolGround.receiveShadows = true;
 
     const groundMat = assets.createPBRMaterial('schoolGroundMat', {
-      albedoTex: assets.concreteAlbedo,
-      bumpTex: assets.concreteNormal,
-      metallicTex: assets.concreteOrm,
+      albedoTex: assets.rockAlbedo,
+      bumpTex: assets.rockNormal,
       color: Color3.White(),
-      roughness: 0.76,
-      metallic: 0.04,
+      roughness: 0.88,
+      metallic: 0.02,
     });
+    new DirtShaderPlugin(groundMat, 'urbanGround');
     schoolGround.material = groundMat;
     meshes.push(schoolGround);
     mats.push(groundMat);
@@ -213,6 +216,11 @@ export class SchoolEnvironmentManager {
       }
     }
 
+    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
+    new CloudShadowPlugin(groundMat, sharedCloudShadow, 1.0);
+    new CloudShadowPlugin(brickMat, sharedCloudShadow, 0.8);
+    new CloudShadowPlugin(roofMat, sharedCloudShadow, 0.8);
+
     // 9. Track Visuals & Effects
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
@@ -220,6 +228,7 @@ export class SchoolEnvironmentManager {
       assets,
       shadowGenerator,
       quality,
+      sharedCloudShadow,
     );
     const sharedWind: WindUniformState = { timeSec: 0, windVec: new Vector3(0.35, 0.45, 0.25) };
     const effects = new EnvironmentEffects(
@@ -231,6 +240,8 @@ export class SchoolEnvironmentManager {
       quality,
       isSoftwareGl,
       sharedWind,
+      'school',
+      sharedCloudShadow,
     );
 
     const env = {
@@ -239,7 +250,10 @@ export class SchoolEnvironmentManager {
       effects,
       update: (dt: number, elapsedSec: number, focusPos: Vector3, cameraPos: Vector3, vehicles: any) => {
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
-        sunLight.intensity = baseSunIntensity * res.cloudShadow;
+        sunLight.intensity = baseSunIntensity * (0.94 + 0.06 * res.cloudShadow);
+        if (useShadows) {
+          sunLight.position.set(focusPos.x + 42, focusPos.y + 82, focusPos.z + 45);
+        }
         return { wind: res.wind, splashes: res.splashes };
       },
       dispose: () => {

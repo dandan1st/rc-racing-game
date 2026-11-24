@@ -13,6 +13,7 @@ import {
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import { VegetationWindPlugin, WindUniformState } from './VegetationWindPlugin';
+import { CloudShadowPlugin, CloudShadowUniformState } from './CloudShadowPlugin';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
 
 export interface VegetationResult {
@@ -32,9 +33,83 @@ function createSeededRandom(seed: number): () => number {
 }
 
 /**
- * Displaces an IcoSphere with 3D strata/ridge noise so rocks look jagged and weathered.
+ * Angular Granite Boulder: sharp cleavage planes, faceted noise displacement.
  */
-function createSculptedRockPrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
+function createAngularGranitePrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
+  const mesh = MeshBuilder.CreateBox(name, { size: 1.0 }, scene);
+  const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+  if (pos) {
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i];
+      const y = pos[i + 1];
+      const z = pos[i + 2];
+      const n = Math.sin(x * 4.2 + seed) * Math.cos(z * 3.8 - seed) * Math.sin(y * 5.1);
+      const fracture = Math.abs(Math.sin(x * 8.5 + y * 7.2)) * 0.18;
+      pos[i] = x * (0.92 + n * 0.22 - fracture);
+      pos[i + 1] = y * (0.88 + n * 0.15);
+      pos[i + 2] = z * (0.94 + n * 0.2 - fracture);
+    }
+    mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+    mesh.createNormals(false);
+  }
+  mesh.material = mat;
+  mesh.isVisible = false;
+  return mesh;
+}
+
+/**
+ * Rounded River Stone: smooth worn ellipsoid with flattened bottom.
+ */
+function createRiverStonePrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
+  const mesh = MeshBuilder.CreateSphere(name, { diameter: 1.0, segments: 4 }, scene);
+  const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+  if (pos) {
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i];
+      const y = pos[i + 1];
+      const z = pos[i + 2];
+      const smooth = Math.sin(x * 2.1 + seed) * Math.cos(z * 2.1) * 0.08;
+      pos[i] = x * (1.15 + smooth);
+      pos[i + 1] = (y < 0 ? y * 0.55 : y * 0.85) * (0.9 + smooth);
+      pos[i + 2] = z * (0.95 + smooth);
+    }
+    mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+    mesh.createNormals(false);
+  }
+  mesh.material = mat;
+  mesh.isVisible = false;
+  return mesh;
+}
+
+/**
+ * Fractured Sedimentary Rock: stratified bedding layers with horizontal clefts.
+ */
+function createFracturedSedimentaryPrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
+  const mesh = MeshBuilder.CreateCylinder(name, { diameterTop: 0.9, diameterBottom: 1.1, height: 1.0, tessellation: 8 }, scene);
+  const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
+  if (pos) {
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i];
+      const y = pos[i + 1];
+      const z = pos[i + 2];
+      const strata = Math.sin((y + 0.5) * 14.0 + seed) * 0.12;
+      const cleft = Math.cos(x * 6.0 + z * 6.0) * 0.08;
+      pos[i] = x * (1.0 + strata + cleft);
+      pos[i + 1] = y * (1.0 + strata * 0.5);
+      pos[i + 2] = z * (1.0 + strata + cleft);
+    }
+    mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+    mesh.createNormals(false);
+  }
+  mesh.material = mat;
+  mesh.isVisible = false;
+  return mesh;
+}
+
+/**
+ * Weathered Boulder with mossy patches & craggy multi-octave surface.
+ */
+function createWeatheredBoulderPrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
   const mesh = MeshBuilder.CreateIcoSphere(name, { radius: 1.0, subdivisions: 3 }, scene);
   const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
   if (pos) {
@@ -45,9 +120,9 @@ function createSculptedRockPrototype(name: string, scene: Scene, mat: PBRMateria
       const n1 = Math.sin(x * 3.1 + seed) * Math.cos(y * 2.7 - seed * 0.5) * Math.sin(z * 3.4);
       const n2 = Math.cos(x * 6.5 - z * 5.2 + seed) * 0.14;
       const strata = Math.sin(y * 7.2 + x * 1.4) * 0.08;
-      const scale = 0.85 + n1 * 0.24 + n2 + strata;
+      const scale = 0.9 + n1 * 0.28 + n2 + strata;
       pos[i] = x * scale;
-      pos[i + 1] = y * scale * (y < 0 ? 0.65 : 0.92);
+      pos[i + 1] = y * scale * (y < 0 ? 0.55 : 0.95);
       pos[i + 2] = z * scale;
     }
     mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
@@ -189,6 +264,7 @@ export function buildForestVegetation(
   quality: GraphicsQuality,
   isSoftwareGl: boolean,
   sharedWind: WindUniformState,
+  cloudShadow?: CloudShadowUniformState,
 ): VegetationResult {
   const root = new TransformNode('forestVegetation', scene);
   const baseMeshes: Mesh[] = [];
@@ -334,6 +410,12 @@ export function buildForestVegetation(
     fenceWoodMat,
   );
 
+  if (cloudShadow) {
+    for (const mat of [barkMat, pineNeedleMat, spruceNeedleMat, broadleafMat, fernMat, grassMat, rockMat, fenceWoodMat]) {
+      new CloudShadowPlugin(mat, cloudShadow, 0.85);
+    }
+  }
+
   // --- Master Geometry Prototypes ---
   const pineTrunkProto = MeshBuilder.CreateCylinder(
     'proto_pineTrunk',
@@ -368,9 +450,11 @@ export function buildForestVegetation(
   flowerProto.isVisible = false;
   baseMeshes.push(fernProto, grassProto, flowerProto);
 
-  const rockProtoA = createSculptedRockPrototype('proto_rockA', scene, rockMat, 1.7);
-  const rockProtoB = createSculptedRockPrototype('proto_rockB', scene, rockMat, 5.3);
-  baseMeshes.push(rockProtoA, rockProtoB);
+  const graniteProto = createAngularGranitePrototype('proto_granite', scene, rockMat, 1.7);
+  const riverStoneProto = createRiverStonePrototype('proto_riverStone', scene, rockMat, 3.1);
+  const sedimentaryProto = createFracturedSedimentaryPrototype('proto_sedimentary', scene, rockMat, 4.8);
+  const boulderProto = createWeatheredBoulderPrototype('proto_boulder', scene, rockMat, 5.3);
+  baseMeshes.push(graniteProto, riverStoneProto, sedimentaryProto, boulderProto);
 
   const logProto = MeshBuilder.CreateCylinder(
     'proto_log',
@@ -599,7 +683,7 @@ export function buildForestVegetation(
     }
   }
 
-  // --- 3. Sculpted Multi-Octave Rocks, Boulders & Trackside/Creek Stones ---
+  // --- 3. Professional Geological Rocks, Boulders, River Stones & Natural Clusters ---
   const rockCount = Math.round(180 * densityScale);
   for (let i = 0; i < rockCount; i++) {
     const nearRocky = i < rockCount * 0.4;
@@ -611,7 +695,6 @@ export function buildForestVegetation(
     let halfW = 5;
 
     if (nearCreek) {
-      // River stones along stream banks near the wooden bridge
       rx = 102 + rand() * 76;
       const bankSide = rand() < 0.5 ? -1 : 1;
       rz = 125 + Math.sin((rx - 140) * 0.06) * 2.5 + bankSide * (5.5 + rand() * 4.5);
@@ -628,13 +711,24 @@ export function buildForestVegetation(
       ry = track.getSurroundingTerrainHeight(rx, rz, s, Math.abs(lat), halfW);
     }
 
-    const isSmallStone = nearCreek || rand() < 0.54;
-    const sx = isSmallStone ? 0.22 + rand() * 0.42 : 0.8 + rand() * 1.65;
-    const sy = isSmallStone ? 0.16 + rand() * 0.3 : 0.6 + rand() * 1.15;
-    const sz = isSmallStone ? 0.22 + rand() * 0.42 : 0.75 + rand() * 1.55;
+    const isSmallStone = nearCreek || rand() < 0.45;
+    const proto = nearCreek
+      ? riverStoneProto
+      : i % 4 === 0
+        ? graniteProto
+        : i % 4 === 1
+          ? sedimentaryProto
+          : i % 4 === 2
+            ? boulderProto
+            : riverStoneProto;
 
-    const rInst = addInst(i % 2 === 0 ? rockProtoA : rockProtoB, `rock_${i}`, !isSmallStone && nearRocky);
-    rInst.position.set(rx, ry + sy * 0.28, rz);
+    const sx = isSmallStone ? 0.22 + rand() * 0.42 : 0.85 + rand() * 1.55;
+    const sy = isSmallStone ? 0.16 + rand() * 0.28 : 0.55 + rand() * 1.1;
+    const sz = isSmallStone ? 0.22 + rand() * 0.42 : 0.8 + rand() * 1.45;
+
+    // Firm ground embedding so objects appear embedded in environment instead of floating
+    const rInst = addInst(proto, `rock_${i}`, !isSmallStone && nearRocky);
+    rInst.position.set(rx, ry - sy * 0.12, rz);
     rInst.scaling.set(sx, sy, sz);
     rInst.rotation.set(rand() * 0.35, rand() * Math.PI * 2, rand() * 0.35);
 
@@ -644,9 +738,25 @@ export function buildForestVegetation(
         y: ry,
         z: rz,
         radius: Math.max(sx, sz) * 0.78,
-        height: sy * 1.35,
+        height: sy * 1.25,
         kind: 'rock',
       });
+    }
+
+    // Natural clustering: spawn 2 satellite river stones / pebbles beside major boulders
+    if (!isSmallStone && rand() < 0.65) {
+      for (let c = 0; c < 2; c++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 0.9 + rand() * 1.2;
+        const cx = rx + Math.cos(ang) * dist;
+        const cz = rz + Math.sin(ang) * dist;
+        const cy = track.getSurroundingTerrainHeight(cx, cz);
+        const cs = 0.25 + rand() * 0.4;
+        const sat = addInst(riverStoneProto, `satRock_${i}_${c}`, false);
+        sat.position.set(cx, cy - cs * 0.1, cz);
+        sat.scaling.set(cs, cs * 0.75, cs);
+        sat.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+      }
     }
   }
 

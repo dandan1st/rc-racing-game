@@ -93,12 +93,19 @@ export default function App() {
       onWebGLContextLost: (lost) => setContextLost(lost),
     });
 
+    // Support ?track=forest|city|school and ?autostart=1 for deep-linked circuit launches
+    const params = new URLSearchParams(window.location.search);
+    const reqTrack = params.get('track');
+    if (reqTrack === 'city' || reqTrack === 'school' || reqTrack === 'forest') {
+      if (reqTrack !== 'forest') {
+        game.setEnvironment(reqTrack);
+        setSelectedEnvironment(reqTrack);
+      }
+    }
     gameRef.current = game;
     setMinimapPath(game.track.getMinimapPath(96));
     setTrackBounds(game.track.bounds);
 
-    // Support ?autostart=1 for automated testing and direct play links
-    const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       game.startRace();
     }

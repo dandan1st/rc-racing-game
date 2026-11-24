@@ -640,6 +640,11 @@ export class Game {
       if (collisionImpact > 3.5) {
         this.audio.playImpact(Math.min(1, collisionImpact / 14));
         if (player) this.racingCamera.addTrauma(Math.min(0.45, collisionImpact / 20));
+        for (const racer of this.racers) {
+          if (racer.physics.speed > 2.5) {
+            racer.effects.triggerCollisionBurst(collisionImpact);
+          }
+        }
       }
     }
 
