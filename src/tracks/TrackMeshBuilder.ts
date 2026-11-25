@@ -154,13 +154,17 @@ export function buildTrackVisuals(
 
   const isPavedTrack = track.samples.some((s) => s.surface === 'asphalt' || s.surface === 'concrete');
   const shoulderMat = assets.createPBRMaterial('trackShoulderMat', {
-    albedoTex: isPavedTrack ? assets.concreteAlbedo : assets.dirtAlbedo,
-    bumpTex: isPavedTrack ? assets.concreteNormal : assets.dirtNormal,
-    metallicTex: isPavedTrack ? assets.concreteOrm : assets.dirtOrm,
-    color: isPavedTrack ? new Color3(0.68, 0.7, 0.72) : new Color3(0.95, 0.92, 0.88),
+    albedoTex: isPavedTrack ? assets.asphaltAlbedo : assets.dirtAlbedo,
+    bumpTex: isPavedTrack ? assets.asphaltNormal : assets.dirtNormal,
+    metallicTex: isPavedTrack ? assets.asphaltOrm : assets.dirtOrm,
+    color: isPavedTrack ? new Color3(0.72, 0.74, 0.78) : new Color3(0.76, 0.71, 0.64),
     roughness: 1.0,
     metallic: 0.0,
+    alpha: isPavedTrack ? 1.0 : 0.99,
   });
+  if (!isPavedTrack) {
+    shoulderMat.needDepthPrePass = false;
+  }
   new DirtShaderPlugin(shoulderMat, isPavedTrack ? 'concrete' : 'shoulder');
 
   const timberDarkMat = assets.createPBRMaterial('timberDarkMat', {
@@ -260,8 +264,8 @@ export function buildTrackVisuals(
       true,
       scene,
       shoulderMat,
-      1.28,
-      0.018,
+      1.42,
+      0.011,
       0.24,
       true,
     ),
@@ -346,6 +350,16 @@ export function buildTrackVisuals(
       rail.material = rampTrimMat;
     }
 
+    if (i % 4 === 0) {
+      const crossBrace = registerMesh(
+        MeshBuilder.CreateBox(`bCross_${i}`, { width: s.width - 0.4, height: 0.22, depth: 0.22 }, scene),
+        false,
+      );
+      crossBrace.position.set(s.position.x, s.position.y - 1.15, s.position.z);
+      crossBrace.rotation.y = yaw;
+      crossBrace.material = timberDarkMat;
+    }
+
     const beam = registerMesh(
       MeshBuilder.CreateBox(`bDeck_${i}`, { width: s.width + 0.6, height: 0.44, depth: 2.08 }, scene),
       true,
@@ -355,23 +369,36 @@ export function buildTrackVisuals(
     beam.material = timberDarkMat;
   }
 
-  // 3. Jump Ramp Side-Skirts
+  // 3. Jump Ramp Timber Crib Support Walls & Safety Side Rails
   for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
     if (!s.isRamp) continue;
     const halfW = s.width * 0.5;
+    const rYaw = Math.atan2(s.tangent.x, s.tangent.z);
     for (const side of [-1, 1]) {
       const skirt = registerMesh(
-        MeshBuilder.CreateBox(`rSkirt_${i}_${side}`, { width: 0.34, height: 2.9, depth: 2.2 }, scene),
+        MeshBuilder.CreateBox(`rSkirt_${i}_${side}`, { width: 0.34, height: 2.75, depth: 2.15 }, scene),
         true,
       );
       skirt.position.set(
         s.position.x + s.right.x * (side * (halfW + 0.14)),
-        s.position.y - 1.25,
+        s.position.y - 1.32,
         s.position.z + s.right.z * (side * (halfW + 0.14)),
       );
-      skirt.rotation.y = Math.atan2(s.tangent.x, s.tangent.z);
-      skirt.material = rampTrimMat;
+      skirt.rotation.y = rYaw;
+      skirt.material = timberDarkMat;
+
+      const capRail = registerMesh(
+        MeshBuilder.CreateBox(`rCap_${i}_${side}`, { width: 0.38, height: 0.18, depth: 2.18 }, scene),
+        false,
+      );
+      capRail.position.set(
+        s.position.x + s.right.x * (side * (halfW + 0.14)),
+        s.position.y + 0.1,
+        s.position.z + s.right.z * (side * (halfW + 0.14)),
+      );
+      capRail.rotation.y = rYaw;
+      capRail.material = rampTrimMat;
     }
   }
 
@@ -457,14 +484,14 @@ export function buildTrackVisuals(
 
   // 4b. Non-colliding 1:10 scale angular pebbles & soil clods along dirt/gravel track shoulders
   if (quality !== 'low') {
-    const pebbleProto = MeshBuilder.CreatePolyhedron('protoShoulderPebble', { type: 1, size: 0.14 }, scene);
+    const pebbleProto = MeshBuilder.CreateIcoSphere('protoShoulderPebble', { radius: 0.11, subdivisions: 1 }, scene);
     pebbleProto.scaling.set(1.25, 0.52, 0.95);
     pebbleProto.material = gravelMat;
     pebbleProto.isVisible = false;
     pebbleProto.isPickable = false;
     meshes.push(pebbleProto);
 
-    const clodProto = MeshBuilder.CreatePolyhedron('protoShoulderClod', { type: 2, size: 0.15 }, scene);
+    const clodProto = MeshBuilder.CreateIcoSphere('protoShoulderClod', { radius: 0.12, subdivisions: 1 }, scene);
     clodProto.scaling.set(1.15, 0.45, 1.05);
     clodProto.material = dirtMat;
     clodProto.isVisible = false;

@@ -138,7 +138,10 @@ export class Game {
     this.spawnRacers();
     this.bindEvents();
 
-    // Render loop: on software WebGL, pace with afterDraw() gap so Chromium compositor never starves
+    // Ensure ParticleSystem / scene animation delta never returns 0 or explodes across slow frames
+    Scene.MaxDeltaTime = this.isSoftwareGl ? 120 : 100;
+
+    // Render loop: on software WebGL, pace with fenceSync afterDraw() gap so Chromium compositor never starves
     let prevTime = performance.now();
     const stepAndRender = () => {
       if (this.disposed) return;
@@ -146,22 +149,50 @@ export class Game {
       const rawDt = (now - prevTime) / 1000;
       prevTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), this.isSoftwareGl ? 0.12 : 0.05);
-      this.tick(dt);
+      const wallDt = Math.min(Math.max(rawDt, 0.001), 0.6);
+      if (this.isSoftwareGl) {
+        this.engine.beginFrame();
+      }
+      this.tick(dt, wallDt);
       this.scene.render();
+      if (this.isSoftwareGl) {
+        this.engine.endFrame();
+      }
+    };
+
+    const afterDraw = (cb: () => void) => {
+      const gl = (this.engine as unknown as { _gl?: WebGL2RenderingContext })._gl ?? null;
+      if (!gl || typeof gl.fenceSync !== 'function') {
+        this.swTimer = window.setTimeout(cb, 120);
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.swTimer = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.swTimer = window.setTimeout(cb, 80);
+        }
+      };
+      this.swTimer = window.setTimeout(poll, 5);
     };
 
     if (this.isSoftwareGl) {
-      const scheduleSoftwareFrame = () => {
+      const tickSoftware = () => {
         if (this.disposed) return;
-        this.swTimer = window.setTimeout(() => {
-          this.swRaf = requestAnimationFrame(() => {
-            stepAndRender();
-            scheduleSoftwareFrame();
-          });
-        }, 340);
+        this.swRaf = requestAnimationFrame(() => {
+          stepAndRender();
+          afterDraw(tickSoftware);
+        });
       };
-      stepAndRender();
-      scheduleSoftwareFrame();
+      tickSoftware();
     } else {
       this.engine.runRenderLoop(stepAndRender);
     }
@@ -198,7 +229,7 @@ export class Game {
 
   private applyHardwareScaling(): void {
     if (this.isSoftwareGl) {
-      this.engine.setHardwareScalingLevel(1.55);
+      this.engine.setHardwareScalingLevel(2.0);
       return;
     }
     const maxDpr =
@@ -324,6 +355,8 @@ export class Game {
         this.assets,
         this.isSoftwareGl,
         rig.tireMat,
+        spec.trackWidth,
+        spec.wheelbase,
       );
 
       this.racers.push({
@@ -400,6 +433,8 @@ export class Game {
             this.assets,
             this.isSoftwareGl,
             r.rig.tireMat,
+            r.physics.spec.trackWidth,
+            r.physics.spec.wheelbase,
           );
         });
       }
@@ -513,7 +548,7 @@ export class Game {
     });
   }
 
-  private tick(dt: number): void {
+  private tick(dt: number, wallDt = dt): void {
     this.elapsedTotalSec += dt;
     const player = this.getPlayerRacer();
     const camPos = this.racingCamera.camera.position;
@@ -571,7 +606,7 @@ export class Game {
     }
 
     if (this.racePhase === 'countdown') {
-      this.countdownTimer -= dt;
+      this.countdownTimer -= wallDt;
       const ceilVal = Math.max(0, Math.ceil(this.countdownTimer));
       if (ceilVal < this.lastCountdownInt && ceilVal >= 1 && ceilVal <= 3) {
         this.lastCountdownInt = ceilVal;

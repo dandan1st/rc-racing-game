@@ -63,36 +63,36 @@ export class EnvironmentManager {
     const sunDirFromSky = new Vector3(-0.45, -0.78, -0.42).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('forest', sunDirToSky);
-    const baseSunIntensity = 2.95;
+    const baseSunIntensity = 2.45;
 
     const sunLight = new DirectionalLight('forestSunLight', sunDirFromSky, scene);
     sunLight.position = new Vector3(95, 160, 85);
-    sunLight.diffuse = new Color3(1.0, 0.94, 0.82);
+    sunLight.diffuse = new Color3(1.0, 0.94, 0.84);
     sunLight.specular = new Color3(1.0, 0.95, 0.88);
     sunLight.intensity = baseSunIntensity;
 
     // 2. Woodland Sky & Ground Ambient Fill
     const hemiLight = new HemisphericLight('forestHemiLight', new Vector3(0, 1, 0), scene);
-    hemiLight.diffuse = new Color3(0.62, 0.8, 0.96);
-    hemiLight.groundColor = new Color3(0.19, 0.28, 0.16);
-    hemiLight.intensity = 0.86;
+    hemiLight.diffuse = new Color3(0.58, 0.76, 0.94);
+    hemiLight.groundColor = new Color3(0.18, 0.22, 0.14);
+    hemiLight.intensity = 0.64;
 
-    // 3. Opposite Canopy Bounce / Rim Light for depth on shaded car & rock surfaces
+    // 3. Opposite Canopy Warm-Earth Bounce / Rim Light for depth on shaded car & rock surfaces
     const bounceLight = new DirectionalLight(
       'forestBounceLight',
       new Vector3(0.45, -0.35, 0.55),
       scene,
     );
-    bounceLight.diffuse = new Color3(0.55, 0.68, 0.52);
-    bounceLight.specular = new Color3(0.22, 0.28, 0.22);
-    bounceLight.intensity = 0.42;
+    bounceLight.diffuse = new Color3(0.46, 0.44, 0.38);
+    bounceLight.specular = new Color3(0.18, 0.18, 0.15);
+    bounceLight.intensity = 0.26;
 
     // 4. Atmospheric Forest Distance Haze (linear fog preserves razor-sharp foreground contrast)
-    scene.clearColor = new Color4(0.75, 0.85, 0.87, 1.0);
+    scene.clearColor = new Color4(0.70, 0.81, 0.86, 1.0);
     scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogStart = 115.0;
-    scene.fogEnd = 360.0;
-    scene.fogColor = new Color3(0.75, 0.84, 0.84);
+    scene.fogStart = 130.0;
+    scene.fogEnd = 390.0;
+    scene.fogColor = new Color3(0.70, 0.80, 0.85);
 
     // 5. Shadows (quality-tiered; skipped on CPU SwiftShader for smooth framerate)
     const useShadows = !isSoftwareGl && quality !== 'low';
@@ -136,20 +136,20 @@ export class EnvironmentManager {
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    imgCfg.exposure = 1.14;
-    imgCfg.contrast = 1.24;
+    imgCfg.exposure = 1.02;
+    imgCfg.contrast = 1.12;
 
     const curves = new ColorCurves();
     curves.highlightsHue = 38;
-    curves.highlightsDensity = 16;
-    curves.highlightsSaturation = 18;
+    curves.highlightsDensity = 12;
+    curves.highlightsSaturation = 14;
     curves.shadowsHue = 210;
-    curves.shadowsDensity = 12;
-    curves.shadowsSaturation = 14;
+    curves.shadowsDensity = 10;
+    curves.shadowsSaturation = 12;
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
-    // 7. Post-Processing Pipeline (FXAA, rich bloom, sharpening, MSAA, optional SSAO2 on Ultra)
+    // 7. Post-Processing Pipeline (FXAA, crisp bloom, sharpening, MSAA, optional SSAO2 on Ultra)
     let pipeline: DefaultRenderingPipeline | null = null;
     let ssao: SSAO2RenderingPipeline | null = null;
 
@@ -160,12 +160,12 @@ export class EnvironmentManager {
 
       if (quality === 'high' || quality === 'ultra') {
         pipeline.bloomEnabled = true;
-        pipeline.bloomThreshold = 0.82;
-        pipeline.bloomWeight = 0.24;
-        pipeline.bloomKernel = 48;
+        pipeline.bloomThreshold = 0.94;
+        pipeline.bloomWeight = 0.08;
+        pipeline.bloomKernel = 40;
 
         pipeline.sharpenEnabled = true;
-        pipeline.sharpen.edgeAmount = 0.32;
+        pipeline.sharpen.edgeAmount = 0.28;
       }
 
       if (quality === 'ultra' && SSAO2RenderingPipeline.IsSupported && scene.cameras.length > 0) {

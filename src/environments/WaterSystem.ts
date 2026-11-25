@@ -183,9 +183,10 @@ void main() {
   vec3 deepCol = vec3(0.06, 0.22, 0.28);
   vec3 waterBody = mix(shallowCol, deepCol, depthT) * mix(0.64, 1.0, sunTrans);
 
-  // Shoreline foam & whitewater patches around obstructions/riffles
-  float riffle = smoothstep(0.65, 0.92, n1 * 0.58 + n2 * 0.42);
-  waterBody += vec3(0.15, 0.19, 0.18) * riffle * (0.45 + 0.55 * (1.0 - depthT));
+  // Shoreline foam & whitewater patches around obstructions/riffles and mid-creek boulders
+  float riffle = smoothstep(0.58, 0.90, n1 * 0.56 + n2 * 0.44);
+  float shoreFoam = smoothstep(0.54, 0.88, crossDist) * smoothstep(0.45, 0.80, n2);
+  waterBody += vec3(0.22, 0.25, 0.24) * (riffle * (0.45 + 0.55 * (1.0 - depthT)) + shoreFoam * 0.55);
 
   // Specular sun glints on water ripples
   vec3 H = normalize(L + V);
@@ -329,8 +330,8 @@ void main() {
 export class WaterSystem {
   public readonly root: TransformNode;
   public readonly puddles: PuddleSplashState[] = [];
-  private readonly streamMesh: Mesh;
-  private readonly streamMat: ShaderMaterial;
+  private readonly streamMesh: Mesh | null;
+  private readonly streamMat: ShaderMaterial | null;
   private readonly puddleMeshes: Mesh[] = [];
   private readonly puddleMats: ShaderMaterial[] = [];
 
@@ -339,46 +340,53 @@ export class WaterSystem {
     scene: Scene,
     sunDirectionToSky: Vector3,
     isSoftwareGl: boolean,
+    includeStream = true,
   ) {
     this.root = new TransformNode('proceduralWaterRoot', scene);
 
-    // 1. Organic Meandering Creek Stream underneath Wooden Bridge (x ~ 140, z ~ 125)
-    this.streamMat = new ShaderMaterial(
-      'streamWaterShader',
-      scene,
-      { vertexSource: STREAM_VERTEX, fragmentSource: STREAM_FRAGMENT },
-      {
-        attributes: ['position', 'uv'],
-        uniforms: [
-          'worldViewProjection',
-          'world',
-          'uTime',
-          'uWindVec',
-          'uSunDir',
-          'uCameraPos',
-          'uFogColor',
-          'uFogRange',
-          'uCsOffsetSun',
-          'uCsParams',
-        ],
-        needAlphaBlending: true,
-      },
-    );
     const defCs = createDefaultCloudShadowState(isSoftwareGl);
-    this.streamMat.backFaceCulling = false;
-    this.streamMat.alphaMode = Engine.ALPHA_COMBINE;
-    this.streamMat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
-    this.streamMat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
-    this.streamMat.setFloat('uTime', 0);
-    this.streamMat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
-    this.streamMat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
-    this.streamMat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
-    this.streamMat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
 
-    this.streamMesh = this.buildMeanderingStreamMesh(scene, isSoftwareGl);
-    this.streamMesh.parent = this.root;
-    this.streamMesh.material = this.streamMat;
-    this.streamMesh.isPickable = false;
+    // 1. Organic Meandering Creek Stream underneath Wooden Bridge (Forest environment)
+    if (includeStream) {
+      this.streamMat = new ShaderMaterial(
+        'streamWaterShader',
+        scene,
+        { vertexSource: STREAM_VERTEX, fragmentSource: STREAM_FRAGMENT },
+        {
+          attributes: ['position', 'uv'],
+          uniforms: [
+            'worldViewProjection',
+            'world',
+            'uTime',
+            'uWindVec',
+            'uSunDir',
+            'uCameraPos',
+            'uFogColor',
+            'uFogRange',
+            'uCsOffsetSun',
+            'uCsParams',
+          ],
+          needAlphaBlending: true,
+        },
+      );
+      this.streamMat.backFaceCulling = false;
+      this.streamMat.alphaMode = Engine.ALPHA_COMBINE;
+      this.streamMat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
+      this.streamMat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
+      this.streamMat.setFloat('uTime', 0);
+      this.streamMat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
+      this.streamMat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
+      this.streamMat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
+      this.streamMat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
+
+      this.streamMesh = this.buildMeanderingStreamMesh(scene, isSoftwareGl);
+      this.streamMesh.parent = this.root;
+      this.streamMesh.material = this.streamMat;
+      this.streamMesh.isPickable = false;
+    } else {
+      this.streamMesh = null;
+      this.streamMat = null;
+    }
 
     // 2. Crown-Conformed Organic Road Puddles with Interactive Splash Ripples
     track.puddles.forEach((p, idx) => {
@@ -599,12 +607,14 @@ export class WaterSystem {
         )
       : null;
 
-    this.streamMat.setFloat('uTime', elapsedSec);
-    this.streamMat.setVector3('uWindVec', windVec);
-    this.streamMat.setVector3('uCameraPos', cameraPos);
-    if (csOff && csPar) {
-      this.streamMat.setVector4('uCsOffsetSun', csOff);
-      this.streamMat.setVector4('uCsParams', csPar);
+    if (this.streamMat) {
+      this.streamMat.setFloat('uTime', elapsedSec);
+      this.streamMat.setVector3('uWindVec', windVec);
+      this.streamMat.setVector3('uCameraPos', cameraPos);
+      if (csOff && csPar) {
+        this.streamMat.setVector4('uCsOffsetSun', csOff);
+        this.streamMat.setVector4('uCsParams', csPar);
+      }
     }
 
     for (let i = 0; i < this.puddleMats.length; i++) {
@@ -624,8 +634,8 @@ export class WaterSystem {
   }
 
   public dispose(): void {
-    this.streamMesh.dispose();
-    this.streamMat.dispose();
+    this.streamMesh?.dispose();
+    this.streamMat?.dispose();
     this.puddleMeshes.forEach((m) => m.dispose());
     this.puddleMats.forEach((m) => m.dispose());
     this.root.dispose();

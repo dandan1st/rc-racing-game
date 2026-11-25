@@ -6,6 +6,7 @@ import {
   PBRMaterial,
   Scene,
   TransformNode,
+  VertexBuffer,
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
@@ -19,9 +20,53 @@ export interface TerrainVisuals {
   dispose: () => void;
 }
 
+function hash2(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function valueNoise2(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+function terrainFbm2(x: number, z: number, octaves = 4): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1.0;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * valueNoise2(x * freq, z * freq);
+    freq *= 2.07;
+    amp *= 0.5;
+  }
+  return sum;
+}
+
+function terrainRidge2(x: number, z: number): number {
+  let sum = 0;
+  let amp = 0.55;
+  let freq = 1.0;
+  for (let o = 0; o < 3; o++) {
+    const n = 1.0 - Math.abs(valueNoise2(x * freq, z * freq) * 2.0 - 1.0);
+    sum += n * n * amp;
+    freq *= 2.11;
+    amp *= 0.48;
+  }
+  return sum;
+}
+
 /**
- * Pure elevation helper computing terrain height while strictly preserving track surface elevation
- * across the entire drivable corridor (absLat <= halfW + 2.4).
+ * Pure elevation helper computing organic FBM terrain & ridged distant foothills
+ * while strictly preserving track surface elevation across the drivable corridor (absLat <= halfW + 2.4).
  */
 export function evaluateForestTerrainHeight(
   x: number,
@@ -33,31 +78,47 @@ export function evaluateForestTerrainHeight(
 ): number {
   let y = track.getSurroundingTerrainHeight(x, z, closestSample, absLat, halfW);
 
-  // Natural forest-floor micro-undulation & creek bank erosion strictly outside road shoulder
+  // Non-repeating domain-warped FBM forest-floor micro-undulation strictly outside road shoulder
   if (absLat > halfW + 2.6) {
-    const edgeFade = Math.min(1, (absLat - (halfW + 2.6)) / 4.2);
-    const microBump =
-      (Math.sin(x * 0.34 + z * 0.21) * 0.22 +
-        Math.cos(x * 0.62 - z * 0.47) * 0.12 +
-        Math.sin(x * 1.15 - z * 0.92) * 0.055) *
-      edgeFade;
-    y += microBump;
+    const edgeFade = Math.min(1, (absLat - (halfW + 2.6)) / 4.5);
+    const wx = x * 0.075 + terrainFbm2(x * 0.03, z * 0.03, 2) * 1.4;
+    const wz = z * 0.075 + terrainFbm2(x * 0.03 + 9.2, z * 0.03 + 4.8, 2) * 1.4;
+    const micro = (terrainFbm2(wx, wz, 3) - 0.5) * 1.05;
+    y += micro * edgeFade;
   }
 
-  // Distant rolling mountain ridges framing the valley horizon (strictly outside road corridor)
+  // Natural ridged valley mountains framing the perimeter horizon (strictly outside road corridor)
   const distFromCenter = Math.hypot(x - 20, z - 40);
   if (distFromCenter > 115 && absLat > halfW + 3.2) {
     const offTrackMask = Math.min(1.0, (absLat - (halfW + 3.2)) / 8.0);
-    const ridgeFactor = Math.min(1.0, (distFromCenter - 115) / 85.0) * offTrackMask;
-    const mountainWave =
-      Math.sin(x * 0.026 + 1.4) * 16.0 +
-      Math.cos(z * 0.022 - 0.9) * 14.0 +
-      Math.sin(x * 0.065 + z * 0.055) * 5.0 +
-      8.0;
-    y += Math.max(0, mountainWave * ridgeFactor);
+    const ridgeFactor = Math.min(1.0, (distFromCenter - 115) / 88.0) * offTrackMask;
+    const rw = terrainFbm2(x * 0.009, z * 0.009, 2) * 2.2;
+    const mountainH = terrainRidge2(x * 0.015 + rw, z * 0.015 - rw) * 34.0 + 3.5;
+    y += Math.max(0, mountainH * ridgeFactor);
   }
 
   return y;
+}
+
+function createCobblePrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
+  const mesh = MeshBuilder.CreateIcoSphere(name, { radius: 0.36, subdivisions: 2 }, scene);
+  const pos = mesh.getVerticesData(VertexBuffer.PositionKind)!;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i];
+    const y = pos[i + 1];
+    const z = pos[i + 2];
+    const n = (terrainFbm2(x * 2.5 + seed, z * 2.5 - y * 1.8, 2) - 0.5) * 0.35;
+    pos[i] = x * (1.2 + n);
+    pos[i + 1] = y * (y < 0 ? 0.42 : 0.65);
+    pos[i + 2] = z * (0.95 - n * 0.5);
+  }
+  mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+  mesh.createNormals(false);
+  mesh.material = mat;
+  mesh.isVisible = false;
+  mesh.isPickable = false;
+  mesh.receiveShadows = true;
+  return mesh;
 }
 
 export function buildForestTerrain(
@@ -100,49 +161,53 @@ export function buildForestTerrain(
       positions.push(x, y, z);
       uvs.push(vx, vz);
 
-      // Natural biome vertex shading: glistening wet creek mud, soil transition near track, mossy forest
-      let r = 0.82;
-      let g = 0.88;
-      let b = 0.78;
+      // Cohesive natural woodland vertex shading via non-repeating FBM
+      const biomeN = terrainFbm2(x * 0.045, z * 0.045, 3);
+      const subN = terrainFbm2(x * 0.14 + 5.1, z * 0.14 - 3.7, 2);
 
-      if (y < 0.82) {
-        // Gradual wet creek-bank mud & dark silt stones
-        const wetT = Math.max(0, Math.min(1, (0.82 - y) / 0.38));
-        r = 0.72 - wetT * 0.34;
-        g = 0.76 - wetT * 0.4;
-        b = 0.65 - wetT * 0.36;
-      } else if (absLat < halfW + 3.8 && !closest.sample.isBridge) {
-        const t = Math.max(0, (absLat - halfW) / 3.8);
-        r = 0.76 + t * 0.07;
-        g = 0.66 + t * 0.22;
-        b = 0.5 + t * 0.28;
-      } else {
-        const patch = Math.sin(x * 0.085) * Math.cos(z * 0.085);
-        const subPatch = Math.cos(x * 0.21 + z * 0.17);
-        r = 0.74 + patch * 0.09 + subPatch * 0.05;
-        g = 0.88 + patch * 0.08 - subPatch * 0.04;
-        b = 0.68 + patch * 0.06;
+      let r = 0.72 + (biomeN - 0.5) * 0.14;
+      let g = 0.8 + (biomeN - 0.5) * 0.12 - (subN - 0.5) * 0.06;
+      let b = 0.64 + (biomeN - 0.5) * 0.08;
+
+      const inCreekZone = Math.hypot((x - 141) / 42, (z - 125) / 16) < 1.25;
+      if (inCreekZone && y < 0.9) {
+        // Dark glistening creek-bank mud & wet silt
+        const wetT = Math.max(0, Math.min(1, (0.9 - y) / 0.45));
+        r = 0.62 - wetT * 0.3;
+        g = 0.66 - wetT * 0.34;
+        b = 0.54 - wetT * 0.28;
+      } else if (absLat < halfW + 3.6 && !closest.sample.isBridge) {
+        // Smooth earth-to-moss verge blend matching compacted track dirt
+        const t = Math.max(0, (absLat - halfW) / 3.6);
+        r = 0.66 + t * 0.06;
+        g = 0.58 + t * 0.2;
+        b = 0.44 + t * 0.2;
+      } else if (y > 9.5) {
+        // Exposed grey-brown alpine rock scree on higher ridges
+        const screeT = Math.min(1, (y - 9.5) / 14.0);
+        r = r * (1 - screeT * 0.45) + 0.52 * screeT * 0.45;
+        g = g * (1 - screeT * 0.45) + 0.50 * screeT * 0.45;
+        b = b * (1 - screeT * 0.45) + 0.47 * screeT * 0.45;
       }
       colors.push(r, g, b, 1.0);
 
-      // Harvest non-colliding off-road geometric surface irregularities (creek pebbles & exposed roots)
       if (quality !== 'low' && absLat > halfW + 2.4 && Math.abs(x) < 195 && Math.abs(z) < 230) {
-        const hVal = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
-        if (y < 0.92 && y > 0.28 && hVal > 0.82 && rockCandidates.length < 180) {
+        const hVal = hash2(Math.round(x * 1.7), Math.round(z * 1.7));
+        if (inCreekZone && y < 0.94 && y > 0.26 && hVal > 0.72 && rockCandidates.length < 180) {
           rockCandidates.push({
             x: x + (hVal - 0.5) * 1.1,
             y: y - 0.04,
-            z: z + (Math.cos(x * 3.1) * 0.6),
-            scale: 0.24 + (hVal * 3.7 % 0.42),
+            z: z + ((hVal * 3.1) % 1 - 0.5) * 0.9,
+            scale: 0.45 + ((hVal * 3.7) % 0.65),
             yaw: hVal * Math.PI * 2,
-            isWet: y < 0.65,
+            isWet: y < 0.66,
           });
-        } else if (y >= 0.92 && hVal > 0.986 && rootCandidates.length < 75) {
+        } else if (y >= 0.95 && hVal > 0.985 && rootCandidates.length < 75) {
           rootCandidates.push({
             x,
             y: y - 0.03,
             z,
-            len: 0.9 + (hVal * 17 % 1.3),
+            len: 0.9 + ((hVal * 17) % 1.3),
             yaw: (hVal * 11) % (Math.PI * 2),
           });
         }
@@ -192,21 +257,20 @@ export function buildForestTerrain(
   meshes.push(terrainMesh);
   mats.push(terrainMat);
 
-  // Subtle geometric off-road creek cobbles & woodland surface stones (non-colliding micro-relief)
   if (rockCandidates.length > 0) {
     const stoneMat = assets.createPBRMaterial('creekStoneMat', {
       albedoTex: assets.rockAlbedo,
       bumpTex: assets.rockNormal,
-      color: new Color3(0.84, 0.84, 0.8),
-      roughness: 0.82,
+      color: new Color3(0.8, 0.79, 0.75),
+      roughness: 0.84,
       metallic: 0.02,
     });
     const wetStoneMat = assets.createPBRMaterial('wetCreekStoneMat', {
       albedoTex: assets.mudAlbedo,
       bumpTex: assets.mudNormal,
       metallicTex: assets.mudOrm,
-      color: new Color3(0.65, 0.64, 0.6),
-      roughness: 0.35,
+      color: new Color3(0.58, 0.56, 0.52),
+      roughness: 0.34,
       metallic: 0.04,
     });
     if (cloudShadow) {
@@ -215,21 +279,9 @@ export function buildForestTerrain(
     }
     mats.push(stoneMat, wetStoneMat);
 
-    const dryProto = MeshBuilder.CreatePolyhedron('protoCreekStoneDry', { type: 1, size: 0.42 }, scene);
-    dryProto.scaling.set(1.25, 0.46, 0.95);
-    dryProto.material = stoneMat;
-    dryProto.isVisible = false;
-    dryProto.isPickable = false;
-    dryProto.receiveShadows = true;
-    meshes.push(dryProto);
-
-    const wetProto = MeshBuilder.CreatePolyhedron('protoCreekStoneWet', { type: 2, size: 0.4 }, scene);
-    wetProto.scaling.set(1.3, 0.4, 1.05);
-    wetProto.material = wetStoneMat;
-    wetProto.isVisible = false;
-    wetProto.isPickable = false;
-    wetProto.receiveShadows = true;
-    meshes.push(wetProto);
+    const dryProto = createCobblePrototype('protoCreekStoneDry', scene, stoneMat, 11.3);
+    const wetProto = createCobblePrototype('protoCreekStoneWet', scene, wetStoneMat, 27.9);
+    meshes.push(dryProto, wetProto);
 
     rockCandidates.forEach((rc, i) => {
       const proto = rc.isWet ? wetProto : dryProto;
@@ -243,12 +295,11 @@ export function buildForestTerrain(
     });
   }
 
-  // Exposed forest-floor roots partially embedded outside driving lines
   if (rootCandidates.length > 0) {
     const rootMat = assets.createPBRMaterial('forestRootMat', {
       albedoTex: assets.barkAlbedo,
       bumpTex: assets.barkNormal,
-      color: new Color3(0.76, 0.68, 0.58),
+      color: new Color3(0.72, 0.64, 0.54),
       roughness: 0.9,
       metallic: 0.0,
     });
@@ -259,7 +310,7 @@ export function buildForestTerrain(
 
     const rootProto = MeshBuilder.CreateCylinder(
       'protoExposedRoot',
-      { diameterTop: 0.08, diameterBottom: 0.18, height: 1.0, tessellation: 7 },
+      { diameterTop: 0.07, diameterBottom: 0.17, height: 1.0, tessellation: 8 },
       scene,
     );
     rootProto.rotation.z = Math.PI * 0.47;

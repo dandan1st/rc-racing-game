@@ -4,6 +4,7 @@ import {
   ColorCurves,
   DefaultRenderingPipeline,
   DirectionalLight,
+  DynamicTexture,
   HemisphericLight,
   ImageProcessingConfiguration,
   Mesh,
@@ -11,6 +12,7 @@ import {
   PBRMaterial,
   Scene,
   ShadowGenerator,
+  Texture,
   TransformNode,
   Vector3,
   VertexData,
@@ -24,6 +26,81 @@ import { CloudShadowPlugin, createDefaultCloudShadowState } from './CloudShadowP
 import type { WindUniformState } from './VegetationWindPlugin';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
 
+function hash2School(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function fbmSchool(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2School(ix, iz);
+  const b = hash2School(ix + 1, iz);
+  const c = hash2School(ix, iz + 1);
+  const d = hash2School(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+function createBrickFacadeTexture(scene: Scene, name: string): DynamicTexture {
+  const size = 256;
+  const tex = new DynamicTexture(name, size, scene, true);
+  const ctx = tex.getContext();
+
+  // Warm clay red brick base
+  ctx.fillStyle = '#7e3f32';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle brick courses
+  for (let y = 0; y < size; y += 8) {
+    ctx.fillStyle = y % 16 === 0 ? 'rgba(62, 26, 18, 0.28)' : 'rgba(210, 175, 145, 0.14)';
+    ctx.fillRect(0, y, size, 1.5);
+  }
+
+  // Limestone horizontal cornices & lintel trim
+  ctx.fillStyle = '#cfc5b4';
+  ctx.fillRect(0, 0, size, 12);
+  ctx.fillRect(0, size * 0.5, size, 8);
+
+  // Classic academic mullioned windows (4 cols x 4 rows)
+  const cols = 4;
+  const rows = 4;
+  const cellW = size / cols;
+  const cellH = size / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const wx = c * cellW + 14;
+      const wy = r * cellH + 16;
+      const ww = cellW - 28;
+      const wh = cellH - 26;
+
+      // Stone window trim frame
+      ctx.fillStyle = '#d8d0c1';
+      ctx.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
+
+      // Glass interior
+      const lit = ((r * 5 + c * 3) % 4) === 0;
+      ctx.fillStyle = lit ? '#ccb488' : '#3a4a58';
+      ctx.fillRect(wx, wy, ww, wh);
+
+      // Mullion crossbars
+      ctx.fillStyle = '#dfd8ca';
+      ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+      ctx.fillRect(wx, wy + wh * 0.5 - 1, ww, 2);
+    }
+  }
+
+  tex.update(false);
+  tex.wrapU = Texture.WRAP_ADDRESSMODE;
+  tex.wrapV = Texture.WRAP_ADDRESSMODE;
+  tex.uScale = 2;
+  tex.vScale = 2;
+  return tex;
+}
+
 export class SchoolEnvironmentManager {
   public buildEnvironment(
     track: GeneratedTrack,
@@ -35,32 +112,33 @@ export class SchoolEnvironmentManager {
     const root = new TransformNode('schoolEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
     const mats: PBRMaterial[] = [];
+    const textures: DynamicTexture[] = [];
     const colliders: ObstacleCollider[] = [];
 
     // 1. Warm Academic Morning Sunlight
     const sunDirFromSky = new Vector3(-0.4, -0.76, -0.5).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('school', sunDirToSky);
-    const baseSunIntensity = 3.0;
+    const baseSunIntensity = 2.5;
 
     const sunLight = new DirectionalLight('schoolSunLight', sunDirFromSky, scene);
     sunLight.position = new Vector3(85, 140, 90);
-    sunLight.diffuse = new Color3(1.0, 0.95, 0.84);
-    sunLight.specular = new Color3(1.0, 0.98, 0.92);
+    sunLight.diffuse = new Color3(1.0, 0.95, 0.85);
+    sunLight.specular = new Color3(1.0, 0.97, 0.91);
     sunLight.intensity = baseSunIntensity;
 
     // 2. Campus Sky & Ground Ambient Fill
     const hemiLight = new HemisphericLight('schoolHemiLight', new Vector3(0, 1, 0), scene);
-    hemiLight.diffuse = new Color3(0.65, 0.78, 0.92);
-    hemiLight.groundColor = new Color3(0.24, 0.32, 0.22);
-    hemiLight.intensity = 0.88;
+    hemiLight.diffuse = new Color3(0.62, 0.76, 0.90);
+    hemiLight.groundColor = new Color3(0.22, 0.28, 0.19);
+    hemiLight.intensity = 0.66;
 
-    // 3. Clear Academic Atmospheric Haze (linear fog preserves razor-sharp campus courtyard detail)
-    scene.clearColor = new Color4(0.72, 0.82, 0.89, 1.0);
+    // 3. Clear Academic Atmospheric Haze
+    scene.clearColor = new Color4(0.70, 0.80, 0.88, 1.0);
     scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogStart = 110.0;
-    scene.fogEnd = 340.0;
-    scene.fogColor = new Color3(0.74, 0.82, 0.88);
+    scene.fogStart = 125.0;
+    scene.fogEnd = 370.0;
+    scene.fogColor = new Color3(0.71, 0.80, 0.87);
 
     // 4. Shadows
     const useShadows = !isSoftwareGl && quality !== 'low';
@@ -73,19 +151,19 @@ export class SchoolEnvironmentManager {
       sunLight.shadowMaxZ = 240;
     }
 
-    // 5. ACES Tone Mapping
+    // 5. Balanced ACES Tone Mapping
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    imgCfg.exposure = 1.1;
-    imgCfg.contrast = 1.16;
+    imgCfg.exposure = 1.02;
+    imgCfg.contrast = 1.1;
 
     const curves = new ColorCurves();
     curves.highlightsHue = 35;
-    curves.highlightsDensity = 15;
-    curves.highlightsSaturation = 17;
+    curves.highlightsDensity = 10;
+    curves.highlightsSaturation = 14;
     curves.shadowsHue = 210;
-    curves.shadowsDensity = 12;
+    curves.shadowsDensity = 10;
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
@@ -95,19 +173,21 @@ export class SchoolEnvironmentManager {
       pipeline = new DefaultRenderingPipeline('schoolPipeline', true, scene, scene.cameras);
       pipeline.samples = quality === 'ultra' ? 4 : 2;
       pipeline.fxaaEnabled = true;
-      if (quality === 'ultra') {
+      if (quality === 'high' || quality === 'ultra') {
         pipeline.bloomEnabled = true;
-        pipeline.bloomThreshold = 0.88;
-        pipeline.bloomWeight = 0.16;
+        pipeline.bloomThreshold = 0.94;
+        pipeline.bloomWeight = 0.08;
+        pipeline.sharpenEnabled = true;
+        pipeline.sharpen.edgeAmount = 0.24;
       }
     }
 
-    // 7. Campus Quad Concrete & Grass Ground
-    const minX = -170;
-    const maxX = 190;
-    const minZ = -150;
-    const maxZ = 220;
-    const seg = 90;
+    // 7. Campus Quad Concrete & FBM Manicured Lawn Ground
+    const minX = -180;
+    const maxX = 200;
+    const minZ = -160;
+    const maxZ = 230;
+    const seg = 96;
 
     const positions: number[] = [];
     const indices: number[] = [];
@@ -124,22 +204,27 @@ export class SchoolEnvironmentManager {
         const closest = track.findClosestSample(x, z);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
-        let y = track.getSurroundingTerrainHeight(x, z, closest.sample, absLat, halfW);
+        const roadY = closest.sample.position.y;
+        const lawnNoise = fbmSchool(x * 0.045, z * 0.045);
 
-        // Lawns surrounding quad
-        let r = 0.28;
-        let g = 0.48;
-        let b = 0.24;
+        let y = roadY - 0.12;
+        let r = 0.26 + (lawnNoise - 0.5) * 0.06;
+        let g = 0.42 + (lawnNoise - 0.5) * 0.08;
+        let b = 0.20 + (lawnNoise - 0.5) * 0.04;
         if (absLat < halfW + 3.5) {
-          r = 0.65;
-          g = 0.68;
-          b = 0.72; // concrete courtyard plaza
+          y = roadY - 0.06;
+          r = 0.58;
+          g = 0.60;
+          b = 0.62; // concrete courtyard plaza
         } else {
-          y += Math.sin(x * 0.08) * Math.cos(z * 0.08) * 0.4;
+          const t = Math.min(1, (absLat - (halfW + 3.5)) / 12.0);
+          const smooth = t * t * (3 - 2 * t);
+          const campusLawnY = 0.22 + (lawnNoise - 0.5) * 0.85;
+          y = roadY * (1 - smooth) + campusLawnY * smooth;
         }
 
         positions.push(x, y, z);
-        uvs.push(vx * 28, vz * 28);
+        uvs.push(vx * 44, vz * 44);
         colors.push(r, g, b, 1.0);
       }
     }
@@ -171,48 +256,111 @@ export class SchoolEnvironmentManager {
     schoolGround.receiveShadows = true;
 
     const groundMat = assets.createPBRMaterial('schoolGroundMat', {
-      albedoTex: assets.rockAlbedo,
-      bumpTex: assets.rockNormal,
+      albedoTex: assets.terrainAlbedo,
+      bumpTex: assets.terrainNormal,
       color: Color3.White(),
-      roughness: 0.88,
-      metallic: 0.02,
+      roughness: 0.92,
+      metallic: 0.01,
     });
     new DirtShaderPlugin(groundMat, 'urbanGround');
     schoolGround.material = groundMat;
     meshes.push(schoolGround);
     mats.push(groundMat);
 
-    // 8. Red Brick Academic Buildings & Clocktower framing the Quad
+    // 8. Red Brick Academic Buildings with Mullioned Window Facades & Fitted Hipped Slate Roofs
+    const brickTex = createBrickFacadeTexture(scene, 'schoolBrickTex');
+    textures.push(brickTex);
+
     const brickMat = assets.createPBRMaterial('brickMat', {
-      color: new Color3(0.58, 0.28, 0.22),
-      roughness: 0.7,
-      metallic: 0.1,
+      albedoTex: brickTex,
+      color: Color3.White(),
+      roughness: 0.72,
+      metallic: 0.06,
     });
     const roofMat = assets.createPBRMaterial('roofMat', {
-      color: new Color3(0.22, 0.24, 0.28),
-      roughness: 0.6,
-      metallic: 0.2,
+      color: new Color3(0.22, 0.25, 0.30),
+      roughness: 0.62,
+      metallic: 0.14,
     });
-    mats.push(brickMat, roofMat);
+    const stoneTrimMat = assets.createPBRMaterial('schoolStoneTrimMat', {
+      color: new Color3(0.78, 0.75, 0.70),
+      roughness: 0.76,
+      metallic: 0.02,
+    });
+    mats.push(brickMat, roofMat, stoneTrimMat);
 
-    const bldgProto = MeshBuilder.CreateBox('protoSchoolBldg', { width: 18, height: 32, depth: 16 }, scene);
+    const bldgProto = MeshBuilder.CreateBox('protoSchoolBldg', { width: 18, height: 24, depth: 15 }, scene);
     bldgProto.material = brickMat;
     bldgProto.isVisible = false;
     meshes.push(bldgProto);
 
+    // Fitted rectangular hipped roof frustum matching 18.6 x 15.6 eaves with zero overhanging corners
+    const createHippedRoofMesh = (): Mesh => {
+      const ew = 9.3;
+      const ed = 7.8;
+      const rw = 4.2;
+      const rh = 4.8;
+      const rPos = [
+        -ew, 0, -ed,   ew, 0, -ed,   ew, 0, ed,   -ew, 0, ed, // base 0,1,2,3
+        -rw, rh, 0,    rw, rh, 0,                              // ridge 4,5
+      ];
+      const rIdx = [
+        0, 1, 5,   0, 5, 4, // back slope
+        2, 3, 4,   2, 4, 5, // front slope
+        3, 0, 4,            // left hip
+        1, 2, 5,            // right hip
+      ];
+      const rNorm: number[] = [];
+      VertexData.ComputeNormals(rPos, rIdx, rNorm);
+      const rm = new Mesh('protoSchoolRoof', scene);
+      const rvd = new VertexData();
+      rvd.positions = rPos;
+      rvd.indices = rIdx;
+      rvd.normals = rNorm;
+      rvd.applyToMesh(rm);
+      return rm;
+    };
+
+    const roofProto = createHippedRoofMesh();
+    roofProto.material = roofMat;
+    roofProto.isVisible = false;
+    meshes.push(roofProto);
+
+    const corniceProto = MeshBuilder.CreateBox('protoSchoolCornice', { width: 18.8, height: 0.9, depth: 15.8 }, scene);
+    corniceProto.material = stoneTrimMat;
+    corniceProto.isVisible = false;
+    meshes.push(corniceProto);
+
     for (let b = 0; b < 24; b++) {
       const angle = (b / 24) * Math.PI * 2;
-      const radius = 100 + (b % 3) * 18;
+      const radius = 104 + (b % 3) * 18;
       const bx = Math.cos(angle) * radius;
       const bz = Math.sin(angle) * radius;
-      const bH = 24 + (b * 13) % 28;
+      const bH = 18 + ((b * 13) % 18);
+      const sx = 0.9 + (b % 3) * 0.18;
+      const sz = 0.9 + ((b + 1) % 3) * 0.18;
 
       const inst = bldgProto.createInstance(`academic_bldg_${b}`);
       inst.parent = root;
       inst.position.set(bx, bH * 0.5, bz);
-      inst.scaling.set(0.9 + (b % 3) * 0.15, bH / 32, 0.9 + ((b + 1) % 3) * 0.15);
+      inst.rotation.y = -angle;
+      inst.scaling.set(sx, bH / 24, sz);
+
+      const cornice = corniceProto.createInstance(`academic_cornice_${b}`);
+      cornice.parent = root;
+      cornice.position.set(bx, bH + 0.35, bz);
+      cornice.rotation.y = -angle;
+      cornice.scaling.set(sx, 1, sz);
+
+      const roof = roofProto.createInstance(`academic_roof_${b}`);
+      roof.parent = root;
+      roof.position.set(bx, bH + 0.78, bz);
+      roof.rotation.y = -angle;
+      roof.scaling.set(sx, 1, sz);
+
       if (shadowGenerator && !isSoftwareGl) {
         shadowGenerator.addShadowCaster(inst, false);
+        shadowGenerator.addShadowCaster(roof, false);
       }
     }
 
@@ -261,6 +409,7 @@ export class SchoolEnvironmentManager {
         trackVisuals.dispose();
         meshes.forEach((m) => m.dispose());
         mats.forEach((m) => m.dispose());
+        textures.forEach((t) => t.dispose());
         pipeline?.dispose();
         sunLight.dispose();
         hemiLight.dispose();

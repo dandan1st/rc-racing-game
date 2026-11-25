@@ -376,26 +376,26 @@ export function generateSurfaceTextureMaps(
         // Compacted moist racing groove is smoother; dry dusty margin is matte
         roughBuf[pIdx] = clamp01(0.84 - rut * 0.24 + shoulderDry * 0.1 + (1 - h) * 0.07);
 
-        let r = 98 + coarse * 26 + midSoil * 15 + fineGrain * 9 + micro * 6;
-        let g = 71 + coarse * 20 + midSoil * 11 + fineGrain * 7 + micro * 5;
-        let b = 47 + coarse * 14 + midSoil * 8 + fineGrain * 5 + micro * 4;
+        let r = 88 + coarse * 24 + midSoil * 14 + fineGrain * 8 + micro * 5;
+        let g = 63 + coarse * 18 + midSoil * 10 + fineGrain * 6 + micro * 4;
+        let b = 42 + coarse * 12 + midSoil * 7 + fineGrain * 4 + micro * 3;
 
         // Compacted damp clay groove shading + subtle tread imprint
-        const rutShade = rut * (0.88 + lugWave * 0.16);
-        r -= rutShade * 22;
-        g -= rutShade * 16;
-        b -= rutShade * 12;
+        const rutShade = rut * (0.9 + lugWave * 0.16);
+        r -= rutShade * 21;
+        g -= rutShade * 15;
+        b -= rutShade * 11;
 
-        // Loose warm dusty outer shoulder
-        r += shoulderDry * 18;
-        g += shoulderDry * 14;
-        b += shoulderDry * 9;
+        // Loose dusty outer shoulder (restrained so it matches terrain shoulder seamlessly)
+        r += shoulderDry * 11;
+        g += shoulderDry * 9;
+        b += shoulderDry * 6;
 
         // Tiny subtle quartz/granite flecks
         if (pebble > 0.12) {
-          r += 22;
-          g += 20;
-          b += 16;
+          r += 18;
+          g += 16;
+          b += 13;
         }
 
         const idx = pIdx * 4;
@@ -683,35 +683,35 @@ export function generateSurfaceTextureMaps(
         aoBuf[pIdx] = clamp01(0.58 + h * 0.42);
         roughBuf[pIdx] = clamp01(0.84 + (1 - mossPatch) * 0.1);
 
-        // Rich woodland forest floor: dark humus -> verdant moss -> pine needle litter -> subtle fallen leaves
-        let r = 58 + soilBase * 28 + microLoam * 10;
-        let g = 50 + soilBase * 26 + microLoam * 9;
-        let b = 33 + soilBase * 15 + microLoam * 6;
+        // Rich woodland forest floor: dark humus -> natural olive-moss -> pine needle litter -> fallen leaves
+        let r = 52 + soilBase * 24 + microLoam * 9;
+        let g = 45 + soilBase * 21 + microLoam * 8;
+        let b = 30 + soilBase * 13 + microLoam * 5;
 
-        // Soft mossy cushions
-        r = r * (1 - mossPatch * 0.68) + (54 + mossPatch * 28) * (mossPatch * 0.68);
-        g = g * (1 - mossPatch * 0.68) + (94 + mossPatch * 38) * (mossPatch * 0.68);
-        b = b * (1 - mossPatch * 0.68) + (36 + mossPatch * 14) * (mossPatch * 0.68);
+        // Soft mossy cushions (muted woodland olive-moss instead of bright chartreuse)
+        r = r * (1 - mossPatch * 0.65) + (46 + mossPatch * 22) * (mossPatch * 0.65);
+        g = g * (1 - mossPatch * 0.65) + (74 + mossPatch * 26) * (mossPatch * 0.65);
+        b = b * (1 - mossPatch * 0.65) + (34 + mossPatch * 12) * (mossPatch * 0.65);
 
         // Warm russet fallen leaf pocket shading
-        r = r * (1 - leafBed * 0.28) + 92 * (leafBed * 0.28);
-        g = g * (1 - leafBed * 0.28) + 64 * (leafBed * 0.28);
-        b = b * (1 - leafBed * 0.28) + 34 * (leafBed * 0.28);
+        r = r * (1 - leafBed * 0.34) + 84 * (leafBed * 0.34);
+        g = g * (1 - leafBed * 0.34) + 56 * (leafBed * 0.34);
+        b = b * (1 - leafBed * 0.34) + 30 * (leafBed * 0.34);
 
         // Pine needle litter
         if (pineNeedle > 0.1) {
           const pn = Math.min(0.55, pineNeedle * 0.55);
-          r = r * (1 - pn) + 96 * pn;
-          g = g * (1 - pn) + 68 * pn;
-          b = b * (1 - pn) + 36 * pn;
+          r = r * (1 - pn) + 86 * pn;
+          g = g * (1 - pn) + 60 * pn;
+          b = b * (1 - pn) + 32 * pn;
         }
 
         // Exposed tree roots
         if (rootRidge > 0.15) {
           const rt = rootRidge * 0.6;
-          r = r * (1 - rt) + 80 * rt;
-          g = g * (1 - rt) + 58 * rt;
-          b = b * (1 - rt) + 38 * rt;
+          r = r * (1 - rt) + 72 * rt;
+          g = g * (1 - rt) + 52 * rt;
+          b = b * (1 - rt) + 34 * rt;
         }
 
         const idx = pIdx * 4;
@@ -838,6 +838,12 @@ export class AssetManager {
   public grassTuftTex!: DynamicTexture;
 
   public particleSoftTex!: DynamicTexture;
+  public particleDustTex!: DynamicTexture;
+  public particleSmokeTex!: DynamicTexture;
+  public particleGravelTex!: DynamicTexture;
+  public particleMudTex!: DynamicTexture;
+  public particleLeafTex!: DynamicTexture;
+  public particleWaterTex!: DynamicTexture;
   public contactShadowTex!: DynamicTexture;
 
   constructor(scene: Scene, isSoftwareGl = false) {
@@ -983,6 +989,7 @@ export class AssetManager {
     preset: SkyAtmospherePreset,
     sunDirToSky: Vector3,
   ): void {
+    this.updateBannerPreset(preset);
     const cached = this.envCubeCache[preset];
     if (cached) {
       this.envCubeTex = cached;
@@ -1014,8 +1021,38 @@ export class AssetManager {
     this.scene.environmentIntensity = preset === 'city' ? 0.92 : 0.88;
   }
 
+  private updateBannerPreset(preset: SkyAtmospherePreset): void {
+    if (!this.bannerTex) return;
+    const bCtx = this.bannerTex.getContext() as unknown as CanvasRenderingContext2D;
+    const label =
+      preset === 'city'
+        ? 'RC RUSH  ·  METRO PRIX'
+        : preset === 'school'
+          ? 'RC RUSH  ·  CAMPUS CUP'
+          : 'RC RUSH  ·  FOREST PRO';
+    const accent = preset === 'city' ? '#38bdf8' : preset === 'school' ? '#ef4444' : '#f59e0b';
+    bCtx.fillStyle = '#0f1712';
+    bCtx.fillRect(0, 0, 1024, 128);
+    bCtx.fillStyle = accent;
+    bCtx.fillRect(0, 0, 1024, 12);
+    bCtx.fillRect(0, 116, 1024, 12);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        bCtx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#1e293b';
+        bCtx.fillRect(24 + c * 20, 24 + r * 20, 20, 20);
+        bCtx.fillRect(920 + c * 20, 24 + r * 20, 20, 20);
+      }
+    }
+    bCtx.fillStyle = '#f8fafc';
+    bCtx.font = 'bold 52px sans-serif';
+    bCtx.textAlign = 'center';
+    bCtx.textBaseline = 'middle';
+    bCtx.fillText(label, 512, 66);
+    this.bannerTex.update();
+  }
+
   private surfaceResolution(): number {
-    return this.isSoftwareGl ? 512 : 1024;
+    return this.isSoftwareGl ? 256 : 1024;
   }
 
   private createDirtPBR(): void {
@@ -1083,15 +1120,18 @@ export class AssetManager {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        // Vertical furrowed pine/oak bark ridges
+        // Multi-scale furrowed conifer/oak bark plates with deep fissures & subtle lichen
         const furrow = fbmPeriodic(u * 3.0, v * 0.45, 8, 4, 419);
-        const ridge = Math.sin(u * Math.PI * 18 + furrow * 5.0) * 0.5 + 0.5;
-        const h = Math.min(1, Math.max(0, ridge * 0.65 + furrow * 0.35));
+        const plate = valueNoisePeriodic(u * 2.0, v * 0.8, 16, 211);
+        const ridge = Math.sin(u * Math.PI * 16 + furrow * 5.2) * 0.5 + 0.5;
+        const fissure = smoothstep(0.18, 0.48, ridge * 0.72 + plate * 0.28);
+        const h = clamp01(fissure * 0.72 + furrow * 0.28);
         height[y * size + x] = h;
 
-        const r = 64 + h * 48;
-        const g = 46 + h * 34;
-        const b = 32 + h * 22;
+        const lichen = furrow > 0.68 && plate > 0.62 ? (furrow - 0.68) * 32 : 0;
+        const r = 48 + h * 46 + lichen * 0.6;
+        const g = 35 + h * 34 + lichen * 0.9;
+        const b = 25 + h * 23 + lichen * 0.4;
         const idx = (y * size + x) * 4;
         albedoBuf[idx] = clampByte(r);
         albedoBuf[idx + 1] = clampByte(g);
@@ -1107,7 +1147,7 @@ export class AssetManager {
     this.barkAlbedo.uScale = 2;
     this.barkAlbedo.vScale = 3;
 
-    const { normal } = this.buildNormalAndOrmFromHeight('bark', size, height, 4.8, 0.9, 0.08);
+    const { normal } = this.buildNormalAndOrmFromHeight('bark', size, height, 4.2, 0.92, 0.06);
     normal.uScale = 2;
     normal.vScale = 3;
     this.barkNormal = normal;
@@ -1122,17 +1162,20 @@ export class AssetManager {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        const strata = fbmPeriodic(u, v * 1.6, 6, 4, 521);
-        const speck = valueNoisePeriodic(u, v, 40, 613);
-        const h = Math.min(1, Math.max(0, strata * 0.72 + speck * 0.28));
+        const strata = fbmPeriodic(u, v * 1.4, 6, 4, 521);
+        const fracture = voronoiF1F2Periodic(u, v, 10, 773);
+        const crack = 1 - smoothstep(0.01, 0.09, fracture.edge);
+        const speck = valueNoisePeriodic(u, v, 48, 613);
+        const h = clamp01(strata * 0.62 + speck * 0.24 + (1 - crack) * 0.14);
         height[y * size + x] = h;
 
-        const base = 95 + strata * 68 + speck * 24;
-        const mossTint = strata > 0.66 ? (strata - 0.66) * 80 : 0;
+        const mineralShift = (fracture.id - 0.5) * 26;
+        const base = (86 + strata * 54 + speck * 20 + mineralShift) * (1 - crack * 0.36);
+        const mossTint = strata > 0.68 ? (strata - 0.68) * 58 : 0;
         const idx = (y * size + x) * 4;
-        albedoBuf[idx] = clampByte(base - mossTint * 0.3);
-        albedoBuf[idx + 1] = clampByte(base + mossTint * 0.45);
-        albedoBuf[idx + 2] = clampByte(base - 4 - mossTint * 0.4);
+        albedoBuf[idx] = clampByte(base + 3 - mossTint * 0.25);
+        albedoBuf[idx + 1] = clampByte(base + mossTint * 0.42);
+        albedoBuf[idx + 2] = clampByte(base - 4 - mossTint * 0.35);
         albedoBuf[idx + 3] = 255;
       }
     }
@@ -1141,7 +1184,7 @@ export class AssetManager {
       RawTexture.CreateRGBATexture(albedoBuf, size, size, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE),
     );
     this.rockAlbedo.wrapU = this.rockAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    const { normal } = this.buildNormalAndOrmFromHeight('rock', size, height, 4.6, 0.85, 0.12);
+    const { normal } = this.buildNormalAndOrmFromHeight('rock', size, height, 4.2, 0.86, 0.1);
     this.rockNormal = normal;
   }
 
@@ -1457,7 +1500,7 @@ export class AssetManager {
     pudTex.update();
     this.puddleTex = pudTex;
 
-    // Soft Particle Sprite
+    // Soft Particle Sprite (used for atmospheric motes/mist)
     const pTex = this.reg(new DynamicTexture('particleSoft', 128, this.scene, true));
     const pCtx = pTex.getContext() as unknown as CanvasRenderingContext2D;
     const pGrad = pCtx.createRadialGradient(64, 64, 2, 64, 64, 64);
@@ -1469,6 +1512,135 @@ export class AssetManager {
     pTex.hasAlpha = true;
     pTex.update();
     this.particleSoftTex = pTex;
+
+    // 1. Billowy Feathered Dust Cloud Sprite (soft irregular multi-octave plume for dirt/sand)
+    const dustTex = this.reg(new DynamicTexture('particleDust', 128, this.scene, true));
+    const dCtx = dustTex.getContext() as unknown as CanvasRenderingContext2D;
+    dCtx.clearRect(0, 0, 128, 128);
+    const lobes: Array<[number, number, number, number]> = [
+      [64, 64, 58, 0.48],
+      [48, 60, 42, 0.34],
+      [80, 58, 40, 0.32],
+      [58, 76, 42, 0.30],
+      [72, 46, 38, 0.28],
+      [50, 46, 34, 0.24],
+      [80, 76, 36, 0.25],
+      [38, 68, 28, 0.18],
+      [90, 66, 26, 0.18],
+    ];
+    for (const [lx, ly, lr, la] of lobes) {
+      const g = dCtx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+      g.addColorStop(0.0, `rgba(255,252,248,${la})`);
+      g.addColorStop(0.35, `rgba(248,242,235,${la * 0.56})`);
+      g.addColorStop(0.72, `rgba(240,234,226,${la * 0.16})`);
+      g.addColorStop(1.0, 'rgba(235,230,222,0)');
+      dCtx.fillStyle = g;
+      dCtx.beginPath();
+      dCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+      dCtx.fill();
+    }
+    dustTex.hasAlpha = true;
+    dustTex.update();
+    this.particleDustTex = dustTex;
+
+    // 2. Volumetric Swirling Tire Smoke Sprite (wispy multi-curl cloud)
+    const smokeTex = this.reg(new DynamicTexture('particleSmoke', 128, this.scene, true));
+    const smCtx = smokeTex.getContext() as unknown as CanvasRenderingContext2D;
+    smCtx.clearRect(0, 0, 128, 128);
+    for (let i = 0; i < 14; i++) {
+      const ang = i * 1.15;
+      const rad = 8 + (i % 4) * 10;
+      const sx = 64 + Math.cos(ang) * rad;
+      const sy = 64 + Math.sin(ang) * rad;
+      const sr = 28 + (i % 3) * 11;
+      const g = smCtx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+      g.addColorStop(0.0, 'rgba(255,255,255,0.42)');
+      g.addColorStop(0.4, 'rgba(246,247,250,0.22)');
+      g.addColorStop(0.75, 'rgba(240,242,246,0.06)');
+      g.addColorStop(1.0, 'rgba(240,240,245,0)');
+      smCtx.fillStyle = g;
+      smCtx.beginPath();
+      smCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+      smCtx.fill();
+    }
+    smokeTex.hasAlpha = true;
+    smokeTex.update();
+    this.particleSmokeTex = smokeTex;
+
+    // 3. Sharp Angular Gravel Stone Cluster Sprite
+    const gravTex = this.reg(new DynamicTexture('particleGravel', 64, this.scene, true));
+    const grCtx = gravTex.getContext() as unknown as CanvasRenderingContext2D;
+    grCtx.clearRect(0, 0, 64, 64);
+    grCtx.fillStyle = '#d8d2c8';
+    grCtx.beginPath();
+    grCtx.moveTo(18, 12);
+    grCtx.lineTo(48, 10);
+    grCtx.lineTo(54, 34);
+    grCtx.lineTo(42, 54);
+    grCtx.lineTo(14, 48);
+    grCtx.lineTo(10, 28);
+    grCtx.closePath();
+    grCtx.fill();
+    grCtx.fillStyle = '#9a9286';
+    grCtx.beginPath();
+    grCtx.moveTo(32, 30);
+    grCtx.lineTo(54, 34);
+    grCtx.lineTo(42, 54);
+    grCtx.lineTo(14, 48);
+    grCtx.closePath();
+    grCtx.fill();
+    gravTex.hasAlpha = true;
+    gravTex.update();
+    this.particleGravelTex = gravTex;
+
+    // 4. Irregular Heavy Mud Clump & Splatter Sprite
+    const mudTex = this.reg(new DynamicTexture('particleMud', 64, this.scene, true));
+    const mCtx = mudTex.getContext() as unknown as CanvasRenderingContext2D;
+    mCtx.clearRect(0, 0, 64, 64);
+    mCtx.fillStyle = 'rgba(235,230,222,0.96)';
+    mCtx.beginPath();
+    mCtx.ellipse(32, 32, 20, 14, 0.35, 0, Math.PI * 2);
+    mCtx.fill();
+    for (const [bx, by, br] of [[14, 22, 6], [48, 20, 5], [50, 44, 7], [18, 46, 5], [34, 12, 5]]) {
+      mCtx.beginPath();
+      mCtx.arc(bx, by, br, 0, Math.PI * 2);
+      mCtx.fill();
+    }
+    mudTex.hasAlpha = true;
+    mudTex.update();
+    this.particleMudTex = mudTex;
+
+    // 5. Elongated Grass Blade / Leaf Shred Sprite
+    const leafPTex = this.reg(new DynamicTexture('particleLeaf', 64, this.scene, true));
+    const lpCtx = leafPTex.getContext() as unknown as CanvasRenderingContext2D;
+    lpCtx.clearRect(0, 0, 64, 64);
+    lpCtx.fillStyle = 'rgba(245,250,235,0.95)';
+    lpCtx.beginPath();
+    lpCtx.moveTo(10, 54);
+    lpCtx.quadraticCurveTo(22, 22, 52, 8);
+    lpCtx.quadraticCurveTo(38, 36, 16, 56);
+    lpCtx.closePath();
+    lpCtx.fill();
+    leafPTex.hasAlpha = true;
+    leafPTex.update();
+    this.particleLeafTex = leafPTex;
+
+    // 6. Crisp Glistening Water Droplet & Spray Mist Sprite
+    const watPTex = this.reg(new DynamicTexture('particleWater', 64, this.scene, true));
+    const wPCtx = watPTex.getContext() as unknown as CanvasRenderingContext2D;
+    wPCtx.clearRect(0, 0, 64, 64);
+    const wg = wPCtx.createRadialGradient(28, 24, 2, 32, 32, 28);
+    wg.addColorStop(0, 'rgba(255,255,255,0.95)');
+    wg.addColorStop(0.38, 'rgba(232,248,255,0.72)');
+    wg.addColorStop(0.78, 'rgba(200,234,250,0.22)');
+    wg.addColorStop(1, 'rgba(200,234,250,0)');
+    wPCtx.fillStyle = wg;
+    wPCtx.beginPath();
+    wPCtx.ellipse(32, 32, 22, 28, -0.25, 0, Math.PI * 2);
+    wPCtx.fill();
+    watPTex.hasAlpha = true;
+    watPTex.update();
+    this.particleWaterTex = watPTex;
 
     // Contact Shadow Disc
     const sTex = this.reg(new DynamicTexture('contactShadow', 128, this.scene, true));

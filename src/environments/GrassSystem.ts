@@ -13,6 +13,7 @@ import {
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { GraphicsQuality } from '../types/game';
 import type { WindSample } from './WindSystem';
+import type { SkyAtmospherePreset } from './ProceduralSky';
 import {
   CLOUD_SHADOW_GLSL,
   CloudShadowUniformState,
@@ -30,12 +31,13 @@ export interface GrassPlacement {
   gTint: number;
   bTint: number;
   phase: number;
-  variety: 0 | 1;
+  variety: 0 | 1 | 2;
 }
 
 export interface GrassPlacementOptions {
   targetCount: number;
   seed?: number;
+  preset?: SkyAtmospherePreset;
 }
 
 function createGrassRandom(seed: number): () => number {
@@ -47,33 +49,69 @@ function createGrassRandom(seed: number): () => number {
   };
 }
 
+function hash2D(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2D(ix, iz);
+  const b = hash2D(ix + 1, iz);
+  const c = hash2D(ix, iz + 1);
+  const d = hash2D(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+function grassFbm2D(x: number, z: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1.0;
+  for (let o = 0; o < 3; o++) {
+    sum += amp * valueNoise2D(x * freq, z * freq);
+    freq *= 2.13;
+    amp *= 0.5;
+  }
+  return sum;
+}
+
 /**
  * Pure deterministic 3D grass placement generator.
  * Guarantees strict exclusion from the drivable road, curbs, wooden bridges, and stream bed,
- * while concentrating lush natural clumps along roadside banks and woodland clearings.
+ * using non-periodic FBM biome clumping across 3 distinct grass/sedge varieties.
  */
 export function generateGrassPlacements(
   track: GeneratedTrack,
   opts: GrassPlacementOptions,
 ): GrassPlacement[] {
+  const preset = opts.preset ?? 'forest';
+  if (preset === 'city' || opts.targetCount <= 0) {
+    return [];
+  }
+
   const rand = createGrassRandom(opts.seed ?? 9421);
   const placements: GrassPlacement[] = [];
   const maxAttempts = opts.targetCount * 5;
+  const minLatClearance = preset === 'school' ? 3.7 : 1.18;
 
   for (let i = 0; i < maxAttempts && placements.length < opts.targetCount; i++) {
     let x: number;
     let z: number;
 
-    // 78% concentrated in natural organic clusters along the scenic trackside banks
     if (i < maxAttempts * 0.78) {
       const s = track.sampleAtDistance(rand() * track.totalLength);
       if (s.isBridge) continue;
       const side = rand() < 0.5 ? -1 : 1;
-      // Exponential falloff from roadside edge (1.28m .. 22m outside half-width)
-      const distOut = 1.28 + Math.pow(rand(), 1.45) * 20.5;
+      const startOut = preset === 'school' ? 3.85 : 1.28;
+      const distOut = startOut + Math.pow(rand(), 1.45) * 21.5;
       const lat = side * (s.width * 0.5 + distOut);
-      x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 1.1;
-      z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 1.1;
+      x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 1.15;
+      z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 1.15;
     } else {
       x = -165 + rand() * 365;
       z = -145 + rand() * 380;
@@ -84,39 +122,55 @@ export function generateGrassPlacements(
     const halfW = closest.sample.width * 0.5;
 
     // Strict road & bridge exclusion
-    if (closest.sample.isBridge || absLat <= halfW + 1.18) continue;
+    if (closest.sample.isBridge || absLat <= halfW + minLatClearance) continue;
 
-    // Keep out of stream channel
+    // Keep out of stream channel on forest
     const y = track.getSurroundingTerrainHeight(x, z, closest.sample, absLat, halfW);
-    if (y < 0.48) continue;
+    if (preset === 'forest' && y < 0.48) continue;
 
-    // Patchy natural woodland distribution (clumps of thick grass vs mossy needle soil)
-    const patchNoise =
-      Math.sin(x * 0.17 + z * 0.13) * 0.45 +
-      Math.cos(x * 0.31 - z * 0.27) * 0.35 +
-      Math.sin((x + z) * 0.08) * 0.2;
-    const roadsideBoost = absLat < halfW + 5.2 ? 0.35 : 0.0;
-    if (patchNoise + roadsideBoost < -0.26 && rand() > 0.22) continue;
+    // Non-repeating domain-warped FBM woodland clumping (no trig checkerboard patterns)
+    const warpX = x * 0.045 + grassFbm2D(x * 0.03, z * 0.03) * 1.6;
+    const warpZ = z * 0.045 + grassFbm2D(x * 0.03 + 11.4, z * 0.03 + 7.2) * 1.6;
+    const clusterFbm = grassFbm2D(warpX, warpZ); // ~0.2 .. 0.85
 
-    const edgeFactor = Math.min(1, (absLat - (halfW + 1.18)) / 3.5);
-    const scaleY = (0.68 + rand() * 0.72) * (0.78 + edgeFactor * 0.34);
-    const scaleXZ = 0.78 + rand() * 0.55;
+    if (preset === 'forest') {
+      const roadsideBoost = absLat < halfW + 5.5 ? 0.16 : 0.0;
+      if (clusterFbm + roadsideBoost < 0.38 && rand() > 0.2) continue;
+    }
 
-    // Varied natural woodland grass shades (deep moss, meadow green, sunlit chartreuse, dry straw)
+    const edgeFactor = Math.min(1, (absLat - (halfW + minLatClearance)) / 3.8);
+    const heightBase = preset === 'school' ? 0.46 + rand() * 0.22 : 0.65 + rand() * 0.72;
+    const scaleY = heightBase * (0.76 + edgeFactor * 0.34);
+    const scaleXZ = 0.78 + rand() * 0.54;
+
+    // Select grass species from local moisture/sunlight FBM
+    let variety: 0 | 1 | 2 = 0;
+    if (preset === 'forest') {
+      const speciesRoll = rand() * 0.55 + clusterFbm * 0.45;
+      if (speciesRoll > 0.68) {
+        variety = 1; // Tall wild meadow grass with seed stalks
+      } else if (speciesRoll < 0.32 && absLat > halfW + 2.8) {
+        variety = 2; // Broad woodland sedge / fern-tuft clump
+      }
+    } else if (rand() < 0.18) {
+      variety = 2;
+    }
+
+    // Muted, cohesive natural chlorophyll tints (eliminates neon lime outliers)
     const tintRoll = rand();
-    let rTint = 0.85 + rand() * 0.24;
-    let gTint = 0.92 + rand() * 0.2;
-    let bTint = 0.76 + rand() * 0.22;
-    if (tintRoll < 0.16) {
-      // Sun-bleached dry wild grass tuft
-      rTint = 1.18 + rand() * 0.18;
-      gTint = 1.02 + rand() * 0.12;
-      bTint = 0.64 + rand() * 0.14;
-    } else if (tintRoll < 0.42) {
-      // Deep shady woodland fern-green
-      rTint = 0.72 + rand() * 0.14;
-      gTint = 0.88 + rand() * 0.15;
-      bTint = 0.68 + rand() * 0.14;
+    let rTint = 0.84 + rand() * 0.18;
+    let gTint = 0.88 + rand() * 0.16;
+    let bTint = 0.78 + rand() * 0.16;
+    if (preset === 'forest' && tintRoll < 0.18) {
+      // Sun-cured golden straw / dry meadow tuft
+      rTint = 1.08 + rand() * 0.14;
+      gTint = 0.94 + rand() * 0.1;
+      bTint = 0.66 + rand() * 0.1;
+    } else if (tintRoll < 0.46) {
+      // Shaded woodland moss & deep fescue
+      rTint = 0.68 + rand() * 0.12;
+      gTint = 0.82 + rand() * 0.12;
+      bTint = 0.66 + rand() * 0.1;
     }
 
     placements.push({
@@ -130,7 +184,7 @@ export function generateGrassPlacements(
       gTint,
       bTint,
       phase: rand() * Math.PI * 2,
-      variety: rand() < 0.68 ? 0 : 1,
+      variety,
     });
   }
 
@@ -138,57 +192,61 @@ export function generateGrassPlacements(
 }
 
 /**
- * Builds a single multi-blade curved 3D grass cluster mesh (no billboards or flat cards).
+ * Builds 3 distinct multi-blade curved 3D grass/sedge cluster geometries (zero flat billboards).
  */
-function buildGrassClusterMesh(name: string, scene: Scene, tallWild: boolean, segments = 3): Mesh {
+function buildGrassClusterMesh(
+  name: string,
+  scene: Scene,
+  variety: 0 | 1 | 2,
+  segments = 3,
+): Mesh {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const bladeCount = tallWild ? 7 : 9;
-  const rand = createGrassRandom(tallWild ? 3109 : 1409);
+  const isTall = variety === 1;
+  const isSedge = variety === 2;
+  const bladeCount = isTall ? 7 : isSedge ? 6 : 9;
+  const rand = createGrassRandom(variety === 1 ? 3109 : variety === 2 ? 5207 : 1409);
 
   let vertOffset = 0;
 
   for (let b = 0; b < bladeCount; b++) {
-    const az = (b / bladeCount) * Math.PI * 2 + (rand() - 0.5) * 0.5;
-    const rad = b === 0 ? 0.02 : 0.09 + rand() * 0.22;
+    const az = (b / bladeCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
+    const rad = b === 0 ? 0.02 : (isSedge ? 0.12 : 0.08) + rand() * 0.22;
     const bx = Math.cos(az) * rad;
     const bz = Math.sin(az) * rad;
 
-    const bladeH = tallWild ? 0.54 + rand() * 0.36 : 0.36 + rand() * 0.3;
-    const baseWidth = tallWild ? 0.055 + rand() * 0.03 : 0.075 + rand() * 0.04;
-    const lean = (tallWild ? 0.18 : 0.14) + rand() * 0.16;
+    const bladeH = isTall ? 0.56 + rand() * 0.34 : isSedge ? 0.32 + rand() * 0.22 : 0.34 + rand() * 0.26;
+    const baseWidth = isTall ? 0.048 + rand() * 0.026 : isSedge ? 0.1 + rand() * 0.04 : 0.068 + rand() * 0.035;
+    const lean = (isTall ? 0.18 : isSedge ? 0.26 : 0.14) + rand() * 0.15;
 
-    // Blade tangent perpendicular to lean direction
     const dirX = Math.cos(az);
     const dirZ = Math.sin(az);
     const sideX = -dirZ;
     const sideZ = dirX;
-
-    // Per-blade brightness variation
-    const tone = 0.85 + rand() * 0.32;
+    const tone = 0.84 + rand() * 0.28;
 
     for (let s = 0; s <= segments; s++) {
       const t = s / segments;
-      const w = baseWidth * (1 - t * 0.88);
+      const widthCurve = isSedge ? Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.82) * 1.1 : 1 - t * 0.88;
+      const w = baseWidth * Math.max(0.08, widthCurve);
       const curve = t * t * lean;
-      const cy = t * bladeH - curve * 0.22;
+      const cy = t * bladeH - curve * 0.24;
       const cx = bx + dirX * curve;
       const cz = bz + dirZ * curve;
 
-      // Root is shaded moss green; tip transitions to sunlit lush blade green
-      const rCol = (0.14 + t * 0.36) * tone;
-      const gCol = (0.26 + t * 0.5) * tone;
-      const bCol = (0.09 + t * 0.18) * tone;
+      // Cohesive muted chlorophyll gradient (no neon lime highlights)
+      const rCol = (isTall ? 0.11 + t * 0.25 : 0.09 + t * 0.17) * tone;
+      const gCol = (isTall ? 0.16 + t * 0.26 : 0.15 + t * 0.24) * tone;
+      const bCol = (isTall ? 0.07 + t * 0.1 : 0.06 + t * 0.09) * tone;
 
       const nx = dirX * 0.35;
       const ny = 0.92;
       const nz = dirZ * 0.35;
 
-      // Left & right edge of tapered blade segment (tip converges almost to point)
       positions.push(cx - sideX * w * 0.5, cy, cz - sideZ * w * 0.5);
       positions.push(cx + sideX * w * 0.5, cy, cz + sideZ * w * 0.5);
 
@@ -201,7 +259,7 @@ function buildGrassClusterMesh(name: string, scene: Scene, tallWild: boolean, se
       const i0 = vertOffset + s * 2;
       const i1 = i0 + 1;
       const i2 = i0 + 2;
-      const i3 = i0 + 3;
+      const i3 = i2 + 1;
       indices.push(i0, i1, i2);
       indices.push(i1, i3, i2);
     }
@@ -251,7 +309,6 @@ void main() {
   float hT = clamp(uv.y, 0.0, 1.0);
   float bendWeight = pow(hT, 1.65);
 
-  // Traveling spatial gust waves + high-frequency blade flutter
   vec2 windXZ = uWindVec.xz;
   float windStr = max(0.2, uWindVec.y);
   float wave = sin(wPos.x * 0.16 + wPos.z * 0.14 - uTime * 2.1 + aGrassTint.w);
@@ -262,7 +319,6 @@ void main() {
   wPos.z += windXZ.y * swayAmt;
   wPos.y -= min(0.18, abs(swayAmt) * 0.25);
 
-  // Vehicle proximity crush & radial parting interaction
   vec3 rootWorld = vec3(world3.x, world3.y, world3.z);
   for (int i = 0; i < 4; i++) {
     vec4 car = uCarPos[i];
@@ -312,22 +368,18 @@ void main() {
   vec3 L = normalize(uSunDir);
   vec3 V = normalize(uCameraPos - vWorldPos);
 
-  // Soft two-sided foliage diffuse + sunlit translucency rim
-  float ndl = abs(dot(N, L)) * 0.68 + 0.32;
-  float backLight = pow(max(dot(-V, L), 0.0), 3.0) * vHeightT * 0.38;
+  float ndl = abs(dot(N, L)) * 0.65 + 0.35;
+  float backLight = pow(max(dot(-V, L), 0.0), 3.0) * vHeightT * 0.32;
 
-  // World-space moving cumulus cloud shadow across grass banks
   float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
   float localSunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
 
-  vec3 skyFill = mix(vec3(0.32, 0.42, 0.34), vec3(0.24, 0.34, 0.38), csMask * 0.5);
-  vec3 sunCol = vec3(1.04, 0.96, 0.8) * uCloudShadow * localSunTrans;
+  vec3 skyFill = mix(vec3(0.30, 0.38, 0.32), vec3(0.24, 0.32, 0.36), csMask * 0.5);
+  vec3 sunCol = vec3(0.98, 0.92, 0.78) * uCloudShadow * localSunTrans;
 
-  vec3 lit = vColor * (skyFill + sunCol * (ndl * 0.92 + backLight));
-  // Root ambient occlusion depth
-  lit *= mix(0.48, 1.06, vHeightT);
+  vec3 lit = vColor * (skyFill + sunCol * (ndl * 0.88 + backLight));
+  lit *= mix(0.42, 1.02, vHeightT);
 
-  // Linear distance fog matching scene.fogStart / scene.fogEnd
   float dist = length(uCameraPos - vWorldPos);
   float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
   vec3 finalCol = mix(lit, uFogColor, fogFactor);
@@ -354,10 +406,11 @@ export class GrassSystem {
     sunDirectionToSky: Vector3,
     quality: GraphicsQuality,
     isSoftwareGl: boolean,
+    preset: SkyAtmospherePreset = 'forest',
   ) {
     this.root = new TransformNode('proceduralGrassRoot', scene);
 
-    const targetCount = isSoftwareGl
+    const baseTarget = isSoftwareGl
       ? 680
       : quality === 'low'
         ? 1800
@@ -366,9 +419,15 @@ export class GrassSystem {
           : quality === 'ultra'
             ? 9200
             : 6200;
+    const targetCount =
+      preset === 'city'
+        ? 0
+        : preset === 'school'
+          ? Math.round(baseTarget * 0.45)
+          : baseTarget;
     const bladeSegments = isSoftwareGl ? 2 : 3;
 
-    const placements = generateGrassPlacements(track, { targetCount });
+    const placements = generateGrassPlacements(track, { targetCount, preset });
     this.clusterCount = placements.length;
 
     this.mat = new ShaderMaterial(
@@ -400,10 +459,11 @@ export class GrassSystem {
     this.mat.setFloat('uCloudShadow', 1.0);
     this.mat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
     this.mat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
-    this.mat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
-    this.mat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
+    this.mat.setColor3('uFogColor', scene.fogColor || new Color3(0.7, 0.8, 0.85));
+    this.mat.setVector2('uFogRange', new Vector2(scene.fogStart || 130, scene.fogEnd || 390));
 
-    // Bucket placements into 4x4 spatial grid chunks & 2 varieties for automatic frustum culling
+    if (placements.length === 0) return;
+
     const gridN = 4;
     const minX = -175;
     const maxX = 215;
@@ -430,8 +490,8 @@ export class GrassSystem {
 
     buckets.forEach((list, key) => {
       if (list.length === 0) return;
-      const isWild = key.startsWith('1_');
-      const chunkMesh = buildGrassClusterMesh(`grassChunk_${key}`, scene, isWild, bladeSegments);
+      const varietyCode = Number(key.charAt(0)) as 0 | 1 | 2;
+      const chunkMesh = buildGrassClusterMesh(`grassChunk_${key}`, scene, varietyCode, bladeSegments);
       chunkMesh.parent = this.root;
       chunkMesh.material = this.mat;
       chunkMesh.isPickable = false;
@@ -472,6 +532,7 @@ export class GrassSystem {
     carPositions: ReadonlyArray<{ x: number; y: number; z: number }>,
     cloudState?: CloudShadowUniformState,
   ): void {
+    if (this.chunkMeshes.length === 0) return;
     this.mat.setFloat('uTime', elapsedSec);
     this.mat.setVector3('uWindVec', new Vector3(wind.velX, wind.strength, wind.velZ));
     this.mat.setVector3('uCameraPos', cameraPos);

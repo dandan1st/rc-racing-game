@@ -494,5 +494,115 @@ test('DirtShaderPlugin initializes cleanly for all 8 modes and TerrainGenerator 
   }
 });
 
+test('VehicleEffects emits surface-specific dust, gravel, mud, water, grass, road dust, and drift smoke', async () => {
+  const { NullEngine, Scene, TransformNode } = await import('@babylonjs/core');
+  const { computeVehicleParticleRates, VehicleEffects } = await import('./vehicles/VehicleEffects');
+
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const state = createVehiclePhysicsState('fx_test', true, VEHICLE_SPECS.buggy, track, 0, 0);
+  state.grounded = true;
+  state.speed = 18;
+  state.forwardSpeed = 18;
+  state.slipRatio = 0.08;
+
+  state.currentSurface = 'dirt';
+  const dirtRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(dirtRates.dirt > 40, `Expected strong dirt dust rate, got ${dirtRates.dirt}`);
+  assert.ok(dirtRates.gravel > 10, `Expected gravel chip emission on dirt, got ${dirtRates.gravel}`);
+
+  state.currentSurface = 'gravel';
+  const gravelRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(gravelRates.gravel > dirtRates.gravel, 'Gravel surface should throw more gravel chips than dirt');
+
+  state.currentSurface = 'mud';
+  const mudRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(mudRates.mud > 30, 'Mud surface must emit mud clumps');
+
+  state.currentSurface = 'puddle';
+  const waterRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(waterRates.water > 50, 'Puddle surface must emit water spray');
+
+  state.currentSurface = 'grass';
+  const grassRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(grassRates.grass > 30, 'Grass surface must emit grass/leaf debris');
+
+  state.currentSurface = 'asphalt';
+  state.slipRatio = 0.36;
+  const driftRates = computeVehicleParticleRates(state, 'high', false);
+  assert.ok(driftRates.road > 10, 'Fast asphalt driving must emit road dust wake');
+  assert.ok(driftRates.smoke > 25, 'Drifting must emit volumetric tire smoke');
+
+  state.grounded = false;
+  const airRates = computeVehicleParticleRates(state, 'high', false);
+  assert.equal(airRates.dirt, 0);
+  assert.equal(airRates.smoke, 0);
+
+  // Verify VehicleEffects constructs with a real Mesh emitter & updates live emit rates in NullEngine
+  const { RawTexture } = await import('@babylonjs/core');
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const root = new TransformNode('carRoot', scene);
+    const dummyTex = RawTexture.CreateRGBATexture(
+      new Uint8Array([255, 255, 255, 255]),
+      1,
+      1,
+      scene,
+      false,
+      false,
+    );
+    const mockAssets = {
+      particleSoftTex: dummyTex,
+      particleDustTex: dummyTex,
+      particleSmokeTex: dummyTex,
+      particleGravelTex: dummyTex,
+      particleMudTex: dummyTex,
+      particleLeafTex: dummyTex,
+      particleWaterTex: dummyTex,
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const fx = new VehicleEffects('fx_test', root, scene, mockAssets, false, undefined, 0.96, 1.48);
+    state.grounded = true;
+    state.currentSurface = 'dirt';
+    state.slipRatio = 0.35;
+    fx.triggerCollisionBurst(1.0);
+    fx.update(state, 'ultra', false, computeWindSample(1.0));
+    const snap = fx.getEmitRatesSnapshot();
+    assert.ok(snap.dirt > 120, 'Live dirtPS.emitRate must include burst + speed rate');
+    assert.ok(snap.smoke > 20, 'Live smokePS.emitRate must activate during drift');
+    // Force particle systems ready in NullEngine & step frames to verify active particles never stall at 0
+    for (const ps of scene.particleSystems) {
+      (ps as unknown as { isReady: () => boolean }).isReady = () => true;
+      ps.animate();
+      ps.animate();
+    }
+    assert.ok(fx.getActiveParticleCount() > 0, `Expected active particles > 0, got ${fx.getActiveParticleCount()}`);
+
+    // Disposing effects on race restart must NOT dispose shared AssetManager textures
+    let disposedSharedTex = false;
+    const origDispose = dummyTex.dispose.bind(dummyTex);
+    dummyTex.dispose = () => {
+      disposedSharedTex = true;
+      origDispose();
+    };
+    fx.dispose();
+    assert.equal(disposedSharedTex, false, 'VehicleEffects.dispose() must not dispose shared AssetManager textures');
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('GrassSystem supports forest varieties and excludes city concrete sidewalks', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const forestGrass = generateGrassPlacements(track, { targetCount: 600, seed: 77, preset: 'forest' });
+  const varieties = new Set(forestGrass.map((g) => g.variety));
+  assert.ok(varieties.size >= 2, 'Forest grass must generate multiple distinct grass/sedge varieties');
+
+  const cityGrass = generateGrassPlacements(track, { targetCount: 600, seed: 77, preset: 'city' });
+  assert.equal(cityGrass.length, 0, 'City preset must not sprout wild grass through concrete sidewalks');
+});
+
+
 
 
