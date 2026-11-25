@@ -8,8 +8,9 @@ import {
   Vector2,
   Vector3,
   Vector4,
-  VertexData,
 } from '@babylonjs/core';
+import { createGrassClusterGeometry } from '../assets/geometry/NatureGeometryBuilders';
+import type { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { GraphicsQuality } from '../types/game';
 import type { WindSample } from './WindSystem';
@@ -121,17 +122,14 @@ export function generateGrassPlacements(
     const absLat = Math.abs(closest.lateralOffset);
     const halfW = closest.sample.width * 0.5;
 
-    // Strict road & bridge exclusion
     if (closest.sample.isBridge || absLat <= halfW + minLatClearance) continue;
 
-    // Keep out of stream channel on forest
     const y = track.getSurroundingTerrainHeight(x, z, closest.sample, absLat, halfW);
     if (preset === 'forest' && y < 0.48) continue;
 
-    // Non-repeating domain-warped FBM woodland clumping (no trig checkerboard patterns)
     const warpX = x * 0.045 + grassFbm2D(x * 0.03, z * 0.03) * 1.6;
     const warpZ = z * 0.045 + grassFbm2D(x * 0.03 + 11.4, z * 0.03 + 7.2) * 1.6;
-    const clusterFbm = grassFbm2D(warpX, warpZ); // ~0.2 .. 0.85
+    const clusterFbm = grassFbm2D(warpX, warpZ);
 
     if (preset === 'forest') {
       const roadsideBoost = absLat < halfW + 5.5 ? 0.16 : 0.0;
@@ -143,31 +141,27 @@ export function generateGrassPlacements(
     const scaleY = heightBase * (0.76 + edgeFactor * 0.34);
     const scaleXZ = 0.78 + rand() * 0.54;
 
-    // Select grass species from local moisture/sunlight FBM
     let variety: 0 | 1 | 2 = 0;
     if (preset === 'forest') {
       const speciesRoll = rand() * 0.55 + clusterFbm * 0.45;
       if (speciesRoll > 0.68) {
-        variety = 1; // Tall wild meadow grass with seed stalks
+        variety = 1;
       } else if (speciesRoll < 0.32 && absLat > halfW + 2.8) {
-        variety = 2; // Broad woodland sedge / fern-tuft clump
+        variety = 2;
       }
     } else if (rand() < 0.18) {
       variety = 2;
     }
 
-    // Muted, cohesive natural chlorophyll tints (eliminates neon lime outliers)
     const tintRoll = rand();
     let rTint = 0.84 + rand() * 0.18;
     let gTint = 0.88 + rand() * 0.16;
     let bTint = 0.78 + rand() * 0.16;
     if (preset === 'forest' && tintRoll < 0.18) {
-      // Sun-cured golden straw / dry meadow tuft
       rTint = 1.08 + rand() * 0.14;
       gTint = 0.94 + rand() * 0.1;
       bTint = 0.66 + rand() * 0.1;
     } else if (tintRoll < 0.46) {
-      // Shaded woodland moss & deep fescue
       rTint = 0.68 + rand() * 0.12;
       gTint = 0.82 + rand() * 0.12;
       bTint = 0.66 + rand() * 0.1;
@@ -189,93 +183,6 @@ export function generateGrassPlacements(
   }
 
   return placements;
-}
-
-/**
- * Builds 3 distinct multi-blade curved 3D grass/sedge cluster geometries (zero flat billboards).
- */
-function buildGrassClusterMesh(
-  name: string,
-  scene: Scene,
-  variety: 0 | 1 | 2,
-  segments = 3,
-): Mesh {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const isTall = variety === 1;
-  const isSedge = variety === 2;
-  const bladeCount = isTall ? 7 : isSedge ? 6 : 9;
-  const rand = createGrassRandom(variety === 1 ? 3109 : variety === 2 ? 5207 : 1409);
-
-  let vertOffset = 0;
-
-  for (let b = 0; b < bladeCount; b++) {
-    const az = (b / bladeCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
-    const rad = b === 0 ? 0.02 : (isSedge ? 0.12 : 0.08) + rand() * 0.22;
-    const bx = Math.cos(az) * rad;
-    const bz = Math.sin(az) * rad;
-
-    const bladeH = isTall ? 0.56 + rand() * 0.34 : isSedge ? 0.32 + rand() * 0.22 : 0.34 + rand() * 0.26;
-    const baseWidth = isTall ? 0.048 + rand() * 0.026 : isSedge ? 0.1 + rand() * 0.04 : 0.068 + rand() * 0.035;
-    const lean = (isTall ? 0.18 : isSedge ? 0.26 : 0.14) + rand() * 0.15;
-
-    const dirX = Math.cos(az);
-    const dirZ = Math.sin(az);
-    const sideX = -dirZ;
-    const sideZ = dirX;
-    const tone = 0.84 + rand() * 0.28;
-
-    for (let s = 0; s <= segments; s++) {
-      const t = s / segments;
-      const widthCurve = isSedge ? Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.82) * 1.1 : 1 - t * 0.88;
-      const w = baseWidth * Math.max(0.08, widthCurve);
-      const curve = t * t * lean;
-      const cy = t * bladeH - curve * 0.24;
-      const cx = bx + dirX * curve;
-      const cz = bz + dirZ * curve;
-
-      // Cohesive muted chlorophyll gradient (no neon lime highlights)
-      const rCol = (isTall ? 0.11 + t * 0.25 : 0.09 + t * 0.17) * tone;
-      const gCol = (isTall ? 0.16 + t * 0.26 : 0.15 + t * 0.24) * tone;
-      const bCol = (isTall ? 0.07 + t * 0.1 : 0.06 + t * 0.09) * tone;
-
-      const nx = dirX * 0.35;
-      const ny = 0.92;
-      const nz = dirZ * 0.35;
-
-      positions.push(cx - sideX * w * 0.5, cy, cz - sideZ * w * 0.5);
-      positions.push(cx + sideX * w * 0.5, cy, cz + sideZ * w * 0.5);
-
-      normals.push(nx, ny, nz, nx, ny, nz);
-      uvs.push(0, t, 1, t);
-      colors.push(rCol, gCol, bCol, 1, rCol, gCol, bCol, 1);
-    }
-
-    for (let s = 0; s < segments; s++) {
-      const i0 = vertOffset + s * 2;
-      const i1 = i0 + 1;
-      const i2 = i0 + 2;
-      const i3 = i2 + 1;
-      indices.push(i0, i1, i2);
-      indices.push(i1, i3, i2);
-    }
-
-    vertOffset += (segments + 1) * 2;
-  }
-
-  const mesh = new Mesh(name, scene);
-  const vd = new VertexData();
-  vd.positions = positions;
-  vd.normals = normals;
-  vd.uvs = uvs;
-  vd.colors = colors;
-  vd.indices = indices;
-  vd.applyToMesh(mesh);
-  return mesh;
 }
 
 const GRASS_VERTEX = /* glsl */ `
@@ -407,6 +314,7 @@ export class GrassSystem {
     quality: GraphicsQuality,
     isSoftwareGl: boolean,
     preset: SkyAtmospherePreset = 'forest',
+    assets?: AssetManager,
   ) {
     this.root = new TransformNode('proceduralGrassRoot', scene);
 
@@ -488,10 +396,19 @@ export class GrassSystem {
     const tmpRot = Matrix.Identity();
     const tmpTrans = new Vector3();
 
+    // Acquire shared prototype geometries from ProceduralGeometryLibrary when assets provided
+    const geomIds = ['veg:grassTuft0', 'veg:grassTuft1', 'veg:grassTuft2'] as const;
+    const sharedProtos = assets
+      ? geomIds.map((id) => assets.getGeometry(id, { quality }))
+      : null;
+
     buckets.forEach((list, key) => {
       if (list.length === 0) return;
       const varietyCode = Number(key.charAt(0)) as 0 | 1 | 2;
-      const chunkMesh = buildGrassClusterMesh(`grassChunk_${key}`, scene, varietyCode, bladeSegments);
+      const chunkMesh = sharedProtos
+        ? sharedProtos[varietyCode].clone(`grassChunk_${key}`, null, true)!
+        : createGrassClusterGeometry(`grassChunk_${key}`, scene, varietyCode, bladeSegments);
+      chunkMesh.isVisible = true;
       chunkMesh.parent = this.root;
       chunkMesh.material = this.mat;
       chunkMesh.isPickable = false;

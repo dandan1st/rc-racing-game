@@ -1,18 +1,16 @@
 import {
   Color3,
-  InstancedMesh,
+  Matrix,
   Mesh,
-  MeshBuilder,
-  PBRMaterial,
+  Quaternion,
   Scene,
   TransformNode,
-  VertexBuffer,
+  Vector3,
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
-import { DirtShaderPlugin } from '../tracks/DirtShaderPlugin';
-import { CloudShadowPlugin, CloudShadowUniformState } from './CloudShadowPlugin';
+import { CloudShadowUniformState } from './CloudShadowPlugin';
 import type { GraphicsQuality, TrackSample } from '../types/game';
 
 export interface TerrainVisuals {
@@ -78,7 +76,6 @@ export function evaluateForestTerrainHeight(
 ): number {
   let y = track.getSurroundingTerrainHeight(x, z, closestSample, absLat, halfW);
 
-  // Non-repeating domain-warped FBM forest-floor micro-undulation strictly outside road shoulder
   if (absLat > halfW + 2.6) {
     const edgeFade = Math.min(1, (absLat - (halfW + 2.6)) / 4.5);
     const wx = x * 0.075 + terrainFbm2(x * 0.03, z * 0.03, 2) * 1.4;
@@ -87,7 +84,6 @@ export function evaluateForestTerrainHeight(
     y += micro * edgeFade;
   }
 
-  // Natural ridged valley mountains framing the perimeter horizon (strictly outside road corridor)
   const distFromCenter = Math.hypot(x - 20, z - 40);
   if (distFromCenter > 115 && absLat > halfW + 3.2) {
     const offTrackMask = Math.min(1.0, (absLat - (halfW + 3.2)) / 8.0);
@@ -100,27 +96,6 @@ export function evaluateForestTerrainHeight(
   return y;
 }
 
-function createCobblePrototype(name: string, scene: Scene, mat: PBRMaterial, seed: number): Mesh {
-  const mesh = MeshBuilder.CreateIcoSphere(name, { radius: 0.36, subdivisions: 2 }, scene);
-  const pos = mesh.getVerticesData(VertexBuffer.PositionKind)!;
-  for (let i = 0; i < pos.length; i += 3) {
-    const x = pos[i];
-    const y = pos[i + 1];
-    const z = pos[i + 2];
-    const n = (terrainFbm2(x * 2.5 + seed, z * 2.5 - y * 1.8, 2) - 0.5) * 0.35;
-    pos[i] = x * (1.2 + n);
-    pos[i + 1] = y * (y < 0 ? 0.42 : 0.65);
-    pos[i + 2] = z * (0.95 - n * 0.5);
-  }
-  mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
-  mesh.createNormals(false);
-  mesh.material = mat;
-  mesh.isVisible = false;
-  mesh.isPickable = false;
-  mesh.receiveShadows = true;
-  return mesh;
-}
-
 export function buildForestTerrain(
   track: GeneratedTrack,
   scene: Scene,
@@ -130,8 +105,7 @@ export function buildForestTerrain(
 ): TerrainVisuals {
   const root = new TransformNode('forestTerrainRoot', scene);
   const meshes: Mesh[] = [];
-  const instances: InstancedMesh[] = [];
-  const mats: PBRMaterial[] = [];
+  const cs = cloudShadow ?? assets.sharedCloudShadow;
 
   const minX = -230;
   const maxX = 250;
@@ -143,8 +117,9 @@ export function buildForestTerrain(
   const indices: number[] = [];
   const uvs: number[] = [];
   const colors: number[] = [];
-  const rockCandidates: { x: number; y: number; z: number; scale: number; yaw: number; isWet: boolean }[] = [];
-  const rootCandidates: { x: number; y: number; z: number; len: number; yaw: number }[] = [];
+  const dryRockMatrices: Matrix[] = [];
+  const wetRockMatrices: Matrix[] = [];
+  const rootMatrices: Matrix[] = [];
 
   for (let iz = 0; iz <= seg; iz++) {
     const vz = iz / seg;
@@ -161,7 +136,6 @@ export function buildForestTerrain(
       positions.push(x, y, z);
       uvs.push(vx, vz);
 
-      // Cohesive natural woodland vertex shading via non-repeating FBM
       const biomeN = terrainFbm2(x * 0.045, z * 0.045, 3);
       const subN = terrainFbm2(x * 0.14 + 5.1, z * 0.14 - 3.7, 2);
 
@@ -171,19 +145,16 @@ export function buildForestTerrain(
 
       const inCreekZone = Math.hypot((x - 141) / 42, (z - 125) / 16) < 1.25;
       if (inCreekZone && y < 0.9) {
-        // Dark glistening creek-bank mud & wet silt
         const wetT = Math.max(0, Math.min(1, (0.9 - y) / 0.45));
         r = 0.62 - wetT * 0.3;
         g = 0.66 - wetT * 0.34;
         b = 0.54 - wetT * 0.28;
       } else if (absLat < halfW + 3.6 && !closest.sample.isBridge) {
-        // Smooth earth-to-moss verge blend matching compacted track dirt
         const t = Math.max(0, (absLat - halfW) / 3.6);
         r = 0.66 + t * 0.06;
         g = 0.58 + t * 0.2;
         b = 0.44 + t * 0.2;
       } else if (y > 9.5) {
-        // Exposed grey-brown alpine rock scree on higher ridges
         const screeT = Math.min(1, (y - 9.5) / 14.0);
         r = r * (1 - screeT * 0.45) + 0.52 * screeT * 0.45;
         g = g * (1 - screeT * 0.45) + 0.50 * screeT * 0.45;
@@ -193,23 +164,29 @@ export function buildForestTerrain(
 
       if (quality !== 'low' && absLat > halfW + 2.4 && Math.abs(x) < 195 && Math.abs(z) < 230) {
         const hVal = hash2(Math.round(x * 1.7), Math.round(z * 1.7));
-        if (inCreekZone && y < 0.94 && y > 0.26 && hVal > 0.72 && rockCandidates.length < 180) {
-          rockCandidates.push({
-            x: x + (hVal - 0.5) * 1.1,
-            y: y - 0.04,
-            z: z + ((hVal * 3.1) % 1 - 0.5) * 0.9,
-            scale: 0.45 + ((hVal * 3.7) % 0.65),
-            yaw: hVal * Math.PI * 2,
-            isWet: y < 0.66,
-          });
-        } else if (y >= 0.95 && hVal > 0.985 && rootCandidates.length < 75) {
-          rootCandidates.push({
-            x,
-            y: y - 0.03,
-            z,
-            len: 0.9 + ((hVal * 17) % 1.3),
-            yaw: (hVal * 11) % (Math.PI * 2),
-          });
+        if (inCreekZone && y < 0.94 && y > 0.26 && hVal > 0.72 && dryRockMatrices.length + wetRockMatrices.length < 180) {
+          const rx = x + (hVal - 0.5) * 1.1;
+          const ry = y - 0.04;
+          const rz = z + ((hVal * 3.1) % 1 - 0.5) * 0.9;
+          const sc = 0.45 + ((hVal * 3.7) % 0.65);
+          const yaw = hVal * Math.PI * 2;
+          const mat = Matrix.Compose(
+            new Vector3(sc, sc, sc),
+            Quaternion.RotationYawPitchRoll(yaw, 0.08, 0.06),
+            new Vector3(rx, ry, rz),
+          );
+          if (y < 0.66) wetRockMatrices.push(mat);
+          else dryRockMatrices.push(mat);
+        } else if (y >= 0.95 && hVal > 0.985 && rootMatrices.length < 75) {
+          const len = 0.9 + ((hVal * 17) % 1.3);
+          const yaw = (hVal * 11) % (Math.PI * 2);
+          rootMatrices.push(
+            Matrix.Compose(
+              new Vector3(1, len, 1),
+              Quaternion.RotationYawPitchRoll(yaw, 0, Math.PI * 0.47),
+              new Vector3(x, y - 0.03, z),
+            ),
+          );
         }
       }
     }
@@ -241,101 +218,84 @@ export function buildForestTerrain(
   terrainMesh.parent = root;
   terrainMesh.receiveShadows = true;
 
-  const terrainMat = assets.createPBRMaterial('forestTerrainMat', {
-    albedoTex: assets.terrainAlbedo,
-    bumpTex: assets.terrainNormal,
-    metallicTex: assets.terrainOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.0,
+  // Shared Forest Floor PBR Material from ProceduralMaterialLibrary
+  const terrainMat = assets.getMaterialPreset('forestFloor', {
+    variant: 'terrain',
+    quality,
+    uScale: 64,
+    vScale: 64,
+    cloudShadow: cs,
   });
-  new DirtShaderPlugin(terrainMat, 'forestFloor');
-  if (cloudShadow) {
-    new CloudShadowPlugin(terrainMat, cloudShadow, 1.0);
-  }
   terrainMesh.material = terrainMat;
   meshes.push(terrainMesh);
-  mats.push(terrainMat);
 
-  if (rockCandidates.length > 0) {
-    const stoneMat = assets.createPBRMaterial('creekStoneMat', {
-      albedoTex: assets.rockAlbedo,
-      bumpTex: assets.rockNormal,
-      color: new Color3(0.8, 0.79, 0.75),
+  // Batched ThinInstance creek cobbles from ProceduralGeometryLibrary
+  if (dryRockMatrices.length > 0) {
+    const stoneMat = assets.getMaterialPreset('rock', {
+      variant: 'creekDry',
+      quality: 'low',
+      tint: new Color3(0.8, 0.79, 0.75),
       roughness: 0.84,
       metallic: 0.02,
+      cloudShadow: cs,
     });
-    const wetStoneMat = assets.createPBRMaterial('wetCreekStoneMat', {
-      albedoTex: assets.mudAlbedo,
-      bumpTex: assets.mudNormal,
-      metallicTex: assets.mudOrm,
-      color: new Color3(0.58, 0.56, 0.52),
-      roughness: 0.34,
-      metallic: 0.04,
-    });
-    if (cloudShadow) {
-      new CloudShadowPlugin(stoneMat, cloudShadow, 1.0);
-      new CloudShadowPlugin(wetStoneMat, cloudShadow, 1.0);
-    }
-    mats.push(stoneMat, wetStoneMat);
-
-    const dryProto = createCobblePrototype('protoCreekStoneDry', scene, stoneMat, 11.3);
-    const wetProto = createCobblePrototype('protoCreekStoneWet', scene, wetStoneMat, 27.9);
-    meshes.push(dryProto, wetProto);
-
-    rockCandidates.forEach((rc, i) => {
-      const proto = rc.isWet ? wetProto : dryProto;
-      const inst = proto.createInstance(`creekStone_${i}`);
-      inst.parent = root;
-      inst.position.set(rc.x, rc.y, rc.z);
-      inst.rotation.set(0.08, rc.yaw, 0.06);
-      inst.scaling.scaleInPlace(rc.scale);
-      inst.isPickable = false;
-      instances.push(inst);
-    });
+    const dryProto = assets.getGeometry('rock:cobble', { seed: 11, quality });
+    const dryBatch = assets.geometryLibrary.createInstanceMesh(
+      dryProto,
+      'creekStoneDry_batch',
+      stoneMat,
+      root,
+      dryRockMatrices,
+    );
+    if (dryBatch) meshes.push(dryBatch);
   }
 
-  if (rootCandidates.length > 0) {
+  if (wetRockMatrices.length > 0) {
+    const wetStoneMat = assets.getMaterialPreset('mud', {
+      variant: 'wetCreekStone',
+      quality,
+      tint: new Color3(0.58, 0.56, 0.52),
+      roughness: 0.34,
+      metallic: 0.04,
+      dirtMode: false,
+      cloudShadow: cs,
+    });
+    const wetProto = assets.getGeometry('rock:cobble', { seed: 28, quality });
+    const wetBatch = assets.geometryLibrary.createInstanceMesh(
+      wetProto,
+      'creekStoneWet_batch',
+      wetStoneMat,
+      root,
+      wetRockMatrices,
+    );
+    if (wetBatch) meshes.push(wetBatch);
+  }
+
+  if (rootMatrices.length > 0) {
     const rootMat = assets.createPBRMaterial('forestRootMat', {
       albedoTex: assets.barkAlbedo,
       bumpTex: assets.barkNormal,
       color: new Color3(0.72, 0.64, 0.54),
       roughness: 0.9,
       metallic: 0.0,
+      cloudShadow: cs,
     });
-    if (cloudShadow) {
-      new CloudShadowPlugin(rootMat, cloudShadow, 1.0);
-    }
-    mats.push(rootMat);
-
-    const rootProto = MeshBuilder.CreateCylinder(
-      'protoExposedRoot',
-      { diameterTop: 0.07, diameterBottom: 0.17, height: 1.0, tessellation: 8 },
-      scene,
+    const rootProto = assets.getGeometry('detail:exposedRoot', { seed: 31, quality });
+    const rootBatch = assets.geometryLibrary.createInstanceMesh(
+      rootProto,
+      'exposedRoots_batch',
+      rootMat,
+      root,
+      rootMatrices,
     );
-    rootProto.rotation.z = Math.PI * 0.47;
-    rootProto.material = rootMat;
-    rootProto.isVisible = false;
-    rootProto.isPickable = false;
-    meshes.push(rootProto);
-
-    rootCandidates.forEach((rc, i) => {
-      const inst = rootProto.createInstance(`exposedRoot_${i}`);
-      inst.parent = root;
-      inst.position.set(rc.x, rc.y, rc.z);
-      inst.rotation.y = rc.yaw;
-      inst.scaling.set(1, rc.len, 1);
-      inst.isPickable = false;
-      instances.push(inst);
-    });
+    if (rootBatch) meshes.push(rootBatch);
   }
 
   return {
     root,
     dispose: () => {
-      instances.forEach((i) => i.dispose());
+      // Only dispose per-terrain meshes; shared materials & geometry prototypes stay cached in AssetRegistry
       meshes.forEach((m) => m.dispose());
-      mats.forEach((m) => m.dispose());
       root.dispose();
     },
   };

@@ -16,8 +16,6 @@ import { AssetManager } from '../core/AssetManager';
 import { buildForestTerrain, TerrainVisuals } from './TerrainGenerator';
 import { buildForestVegetation, VegetationResult } from './VegetationGenerator';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import { createDefaultCloudShadowState } from './CloudShadowPlugin';
-import type { WindUniformState } from './VegetationWindPlugin';
 import type { WindSample } from './WindSystem';
 import type { PuddleSplashEvent } from './WaterSystem';
 import { CityEnvironmentManager } from './CityEnvironmentManager';
@@ -59,7 +57,6 @@ export class EnvironmentManager {
       return this.schoolManager.buildEnvironment(track, scene, assets, isSoftwareGl, quality);
     }
 
-    // 1. Key Sunlight (aligned with ProceduralSky sun disc & AssetManager cubemap)
     const sunDirFromSky = new Vector3(-0.45, -0.78, -0.42).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('forest', sunDirToSky);
@@ -71,13 +68,11 @@ export class EnvironmentManager {
     sunLight.specular = new Color3(1.0, 0.95, 0.88);
     sunLight.intensity = baseSunIntensity;
 
-    // 2. Woodland Sky & Ground Ambient Fill
     const hemiLight = new HemisphericLight('forestHemiLight', new Vector3(0, 1, 0), scene);
     hemiLight.diffuse = new Color3(0.58, 0.76, 0.94);
     hemiLight.groundColor = new Color3(0.18, 0.22, 0.14);
     hemiLight.intensity = 0.64;
 
-    // 3. Opposite Canopy Warm-Earth Bounce / Rim Light for depth on shaded car & rock surfaces
     const bounceLight = new DirectionalLight(
       'forestBounceLight',
       new Vector3(0.45, -0.35, 0.55),
@@ -87,14 +82,12 @@ export class EnvironmentManager {
     bounceLight.specular = new Color3(0.18, 0.18, 0.15);
     bounceLight.intensity = 0.26;
 
-    // 4. Atmospheric Forest Distance Haze (linear fog preserves razor-sharp foreground contrast)
     scene.clearColor = new Color4(0.70, 0.81, 0.86, 1.0);
     scene.fogMode = Scene.FOGMODE_LINEAR;
     scene.fogStart = 130.0;
     scene.fogEnd = 390.0;
     scene.fogColor = new Color3(0.70, 0.80, 0.85);
 
-    // 5. Shadows (quality-tiered; skipped on CPU SwiftShader for smooth framerate)
     const useShadows = !isSoftwareGl && quality !== 'low';
     let shadowGenerator: ShadowGenerator | null = null;
     let isCascaded = false;
@@ -122,7 +115,6 @@ export class EnvironmentManager {
         sunLight.shadowMinZ = 20;
         sunLight.shadowMaxZ = 260;
       } else {
-        // medium
         shadowGenerator = new ShadowGenerator(1024, sunLight);
         shadowGenerator.usePercentageCloserFiltering = true;
         shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_LOW;
@@ -132,7 +124,6 @@ export class EnvironmentManager {
       }
     }
 
-    // 6. ACES Tone Mapping & Film Color Curves
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -149,7 +140,6 @@ export class EnvironmentManager {
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
-    // 7. Post-Processing Pipeline (FXAA, crisp bloom, sharpening, MSAA, optional SSAO2 on Ultra)
     let pipeline: DefaultRenderingPipeline | null = null;
     let ssao: SSAO2RenderingPipeline | null = null;
 
@@ -188,13 +178,10 @@ export class EnvironmentManager {
       }
     }
 
-    // 8. Build World Geometry & Living Environmental Systems
     const renderQuality: GraphicsQuality = isSoftwareGl ? 'low' : quality;
-    const sharedWind: WindUniformState = {
-      timeSec: 0,
-      windVec: new Vector3(0.5, 0.6, 0.3),
-    };
-    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || renderQuality === 'low');
+    const sharedWind = assets.sharedWind;
+    const sharedCloudShadow = assets.sharedCloudShadow;
+    sharedCloudShadow.lowQuality = isSoftwareGl || renderQuality === 'low';
 
     const terrain: TerrainVisuals = buildForestTerrain(
       track,

@@ -4,26 +4,21 @@ import {
   ColorCurves,
   DefaultRenderingPipeline,
   DirectionalLight,
-  DynamicTexture,
   HemisphericLight,
   ImageProcessingConfiguration,
+  Matrix,
   Mesh,
-  MeshBuilder,
-  PBRMaterial,
+  Quaternion,
   Scene,
   ShadowGenerator,
-  Texture,
   TransformNode,
   Vector3,
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
-import { DirtShaderPlugin } from '../tracks/DirtShaderPlugin';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import { CloudShadowPlugin, createDefaultCloudShadowState } from './CloudShadowPlugin';
-import type { WindUniformState } from './VegetationWindPlugin';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
 
 function hash2School(ix: number, iz: number): number {
@@ -45,62 +40,6 @@ function fbmSchool(x: number, z: number): number {
   return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
 }
 
-function createBrickFacadeTexture(scene: Scene, name: string): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(name, size, scene, true);
-  const ctx = tex.getContext();
-
-  // Warm clay red brick base
-  ctx.fillStyle = '#7e3f32';
-  ctx.fillRect(0, 0, size, size);
-
-  // Subtle brick courses
-  for (let y = 0; y < size; y += 8) {
-    ctx.fillStyle = y % 16 === 0 ? 'rgba(62, 26, 18, 0.28)' : 'rgba(210, 175, 145, 0.14)';
-    ctx.fillRect(0, y, size, 1.5);
-  }
-
-  // Limestone horizontal cornices & lintel trim
-  ctx.fillStyle = '#cfc5b4';
-  ctx.fillRect(0, 0, size, 12);
-  ctx.fillRect(0, size * 0.5, size, 8);
-
-  // Classic academic mullioned windows (4 cols x 4 rows)
-  const cols = 4;
-  const rows = 4;
-  const cellW = size / cols;
-  const cellH = size / rows;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const wx = c * cellW + 14;
-      const wy = r * cellH + 16;
-      const ww = cellW - 28;
-      const wh = cellH - 26;
-
-      // Stone window trim frame
-      ctx.fillStyle = '#d8d0c1';
-      ctx.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
-
-      // Glass interior
-      const lit = ((r * 5 + c * 3) % 4) === 0;
-      ctx.fillStyle = lit ? '#ccb488' : '#3a4a58';
-      ctx.fillRect(wx, wy, ww, wh);
-
-      // Mullion crossbars
-      ctx.fillStyle = '#dfd8ca';
-      ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
-      ctx.fillRect(wx, wy + wh * 0.5 - 1, ww, 2);
-    }
-  }
-
-  tex.update(false);
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 2;
-  tex.vScale = 2;
-  return tex;
-}
-
 export class SchoolEnvironmentManager {
   public buildEnvironment(
     track: GeneratedTrack,
@@ -111,11 +50,8 @@ export class SchoolEnvironmentManager {
   ): { env: any; shadowGenerator: ShadowGenerator | null } {
     const root = new TransformNode('schoolEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
-    const mats: PBRMaterial[] = [];
-    const textures: DynamicTexture[] = [];
     const colliders: ObstacleCollider[] = [];
 
-    // 1. Warm Academic Morning Sunlight
     const sunDirFromSky = new Vector3(-0.4, -0.76, -0.5).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('school', sunDirToSky);
@@ -127,20 +63,17 @@ export class SchoolEnvironmentManager {
     sunLight.specular = new Color3(1.0, 0.97, 0.91);
     sunLight.intensity = baseSunIntensity;
 
-    // 2. Campus Sky & Ground Ambient Fill
     const hemiLight = new HemisphericLight('schoolHemiLight', new Vector3(0, 1, 0), scene);
     hemiLight.diffuse = new Color3(0.62, 0.76, 0.90);
     hemiLight.groundColor = new Color3(0.22, 0.28, 0.19);
     hemiLight.intensity = 0.66;
 
-    // 3. Clear Academic Atmospheric Haze
     scene.clearColor = new Color4(0.70, 0.80, 0.88, 1.0);
     scene.fogMode = Scene.FOGMODE_LINEAR;
     scene.fogStart = 125.0;
     scene.fogEnd = 370.0;
     scene.fogColor = new Color3(0.71, 0.80, 0.87);
 
-    // 4. Shadows
     const useShadows = !isSoftwareGl && quality !== 'low';
     let shadowGenerator: ShadowGenerator | null = null;
     if (useShadows) {
@@ -151,7 +84,6 @@ export class SchoolEnvironmentManager {
       sunLight.shadowMaxZ = 240;
     }
 
-    // 5. Balanced ACES Tone Mapping
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -167,7 +99,6 @@ export class SchoolEnvironmentManager {
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
-    // 6. Post-Processing Pipeline
     let pipeline: DefaultRenderingPipeline | null = null;
     if (!isSoftwareGl && quality !== 'low') {
       pipeline = new DefaultRenderingPipeline('schoolPipeline', true, scene, scene.cameras);
@@ -182,7 +113,6 @@ export class SchoolEnvironmentManager {
       }
     }
 
-    // 7. Campus Quad Concrete & FBM Manicured Lawn Ground
     const minX = -180;
     const maxX = 200;
     const minZ = -160;
@@ -215,7 +145,7 @@ export class SchoolEnvironmentManager {
           y = roadY - 0.06;
           r = 0.58;
           g = 0.60;
-          b = 0.62; // concrete courtyard plaza
+          b = 0.62;
         } else {
           const t = Math.min(1, (absLat - (halfW + 3.5)) / 12.0);
           const smooth = t * t * (3 - 2 * t);
@@ -255,82 +185,56 @@ export class SchoolEnvironmentManager {
     schoolGround.parent = root;
     schoolGround.receiveShadows = true;
 
-    const groundMat = assets.createPBRMaterial('schoolGroundMat', {
-      albedoTex: assets.terrainAlbedo,
-      bumpTex: assets.terrainNormal,
-      color: Color3.White(),
+    const renderQuality: GraphicsQuality = isSoftwareGl ? 'low' : quality;
+    const sharedCloudShadow = assets.sharedCloudShadow;
+    sharedCloudShadow.lowQuality = isSoftwareGl || renderQuality === 'low';
+    const sharedWind = assets.sharedWind;
+
+    // Shared Materials & Textures from AssetManager libraries
+    const groundMat = assets.getMaterialPreset('forestFloor', {
+      variant: 'schoolGround',
+      quality: renderQuality,
+      uScale: 64,
+      vScale: 64,
       roughness: 0.92,
       metallic: 0.01,
+      dirtMode: 'urbanGround',
+      cloudShadow: sharedCloudShadow,
     });
-    new DirtShaderPlugin(groundMat, 'urbanGround');
     schoolGround.material = groundMat;
     meshes.push(schoolGround);
-    mats.push(groundMat);
 
-    // 8. Red Brick Academic Buildings with Mullioned Window Facades & Fitted Hipped Slate Roofs
-    const brickTex = createBrickFacadeTexture(scene, 'schoolBrickTex');
-    textures.push(brickTex);
-
+    const brickTex = assets.textureLibrary.getFacadeTexture('brick');
     const brickMat = assets.createPBRMaterial('brickMat', {
+      quality: renderQuality,
       albedoTex: brickTex,
       color: Color3.White(),
       roughness: 0.72,
       metallic: 0.06,
+      cloudShadow: sharedCloudShadow,
+      cloudShadowIntensity: 0.8,
     });
     const roofMat = assets.createPBRMaterial('roofMat', {
+      quality: renderQuality,
       color: new Color3(0.22, 0.25, 0.30),
       roughness: 0.62,
       metallic: 0.14,
+      cloudShadow: sharedCloudShadow,
+      cloudShadowIntensity: 0.8,
     });
-    const stoneTrimMat = assets.createPBRMaterial('schoolStoneTrimMat', {
-      color: new Color3(0.78, 0.75, 0.70),
+    const stoneTrimMat = assets.getMaterialPreset('concrete', {
+      variant: 'schoolStoneTrim',
+      quality: renderQuality,
+      tint: new Color3(0.78, 0.75, 0.70),
       roughness: 0.76,
       metallic: 0.02,
+      dirtMode: false,
     });
-    mats.push(brickMat, roofMat, stoneTrimMat);
 
-    const bldgProto = MeshBuilder.CreateBox('protoSchoolBldg', { width: 18, height: 24, depth: 15 }, scene);
-    bldgProto.material = brickMat;
-    bldgProto.isVisible = false;
-    meshes.push(bldgProto);
-
-    // Fitted rectangular hipped roof frustum matching 18.6 x 15.6 eaves with zero overhanging corners
-    const createHippedRoofMesh = (): Mesh => {
-      const ew = 9.3;
-      const ed = 7.8;
-      const rw = 4.2;
-      const rh = 4.8;
-      const rPos = [
-        -ew, 0, -ed,   ew, 0, -ed,   ew, 0, ed,   -ew, 0, ed, // base 0,1,2,3
-        -rw, rh, 0,    rw, rh, 0,                              // ridge 4,5
-      ];
-      const rIdx = [
-        0, 1, 5,   0, 5, 4, // back slope
-        2, 3, 4,   2, 4, 5, // front slope
-        3, 0, 4,            // left hip
-        1, 2, 5,            // right hip
-      ];
-      const rNorm: number[] = [];
-      VertexData.ComputeNormals(rPos, rIdx, rNorm);
-      const rm = new Mesh('protoSchoolRoof', scene);
-      const rvd = new VertexData();
-      rvd.positions = rPos;
-      rvd.indices = rIdx;
-      rvd.normals = rNorm;
-      rvd.applyToMesh(rm);
-      return rm;
-    };
-
-    const roofProto = createHippedRoofMesh();
-    roofProto.material = roofMat;
-    roofProto.isVisible = false;
-    meshes.push(roofProto);
-
-    const corniceProto = MeshBuilder.CreateBox('protoSchoolCornice', { width: 18.8, height: 0.9, depth: 15.8 }, scene);
-    corniceProto.material = stoneTrimMat;
-    corniceProto.isVisible = false;
-    meshes.push(corniceProto);
-
+    // Campus Hall Buildings, Stone Cornices, & Hipped Roofs Batched as ThinInstances
+    const hallMats: Matrix[] = [];
+    const corniceMats: Matrix[] = [];
+    const roofMats: Matrix[] = [];
     for (let b = 0; b < 24; b++) {
       const angle = (b / 24) * Math.PI * 2;
       const radius = 104 + (b % 3) * 18;
@@ -339,53 +243,47 @@ export class SchoolEnvironmentManager {
       const bH = 18 + ((b * 13) % 18);
       const sx = 0.9 + (b % 3) * 0.18;
       const sz = 0.9 + ((b + 1) % 3) * 0.18;
+      const qYaw = Quaternion.RotationYawPitchRoll(-angle, 0, 0);
 
-      const inst = bldgProto.createInstance(`academic_bldg_${b}`);
-      inst.parent = root;
-      inst.position.set(bx, bH * 0.5, bz);
-      inst.rotation.y = -angle;
-      inst.scaling.set(sx, bH / 24, sz);
-
-      const cornice = corniceProto.createInstance(`academic_cornice_${b}`);
-      cornice.parent = root;
-      cornice.position.set(bx, bH + 0.35, bz);
-      cornice.rotation.y = -angle;
-      cornice.scaling.set(sx, 1, sz);
-
-      const roof = roofProto.createInstance(`academic_roof_${b}`);
-      roof.parent = root;
-      roof.position.set(bx, bH + 0.78, bz);
-      roof.rotation.y = -angle;
-      roof.scaling.set(sx, 1, sz);
-
-      if (shadowGenerator && !isSoftwareGl) {
-        shadowGenerator.addShadowCaster(inst, false);
-        shadowGenerator.addShadowCaster(roof, false);
-      }
+      hallMats.push(Matrix.Compose(new Vector3(sx, bH / 24, sz), qYaw, new Vector3(bx, bH * 0.5, bz)));
+      corniceMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qYaw, new Vector3(bx, bH + 0.35, bz)));
+      roofMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qYaw, new Vector3(bx, bH + 0.78, bz)));
     }
 
-    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
-    new CloudShadowPlugin(groundMat, sharedCloudShadow, 1.0);
-    new CloudShadowPlugin(brickMat, sharedCloudShadow, 0.8);
-    new CloudShadowPlugin(roofMat, sharedCloudShadow, 0.8);
+    const addBatch = (
+      geomId: Parameters<AssetManager['getGeometry']>[0],
+      name: string,
+      mat: typeof brickMat,
+      matrices: Matrix[],
+      castShadow = false,
+    ) => {
+      const proto = assets.getGeometry(geomId, { quality: renderQuality });
+      const batch = assets.geometryLibrary.createInstanceMesh(proto, name, mat, root, matrices, {
+        castShadow,
+        shadowGenerator,
+      });
+      if (batch) meshes.push(batch);
+    };
 
-    // 9. Track Visuals & Effects
+    addBatch('struct:campusHall', 'campusHalls_batch', brickMat, hallMats, true);
+    addBatch('struct:campusCornice', 'campusCornices_batch', stoneTrimMat, corniceMats, false);
+    addBatch('struct:campusHippedRoof', 'campusRoofs_batch', roofMat, roofMats, true);
+
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
       assets,
       shadowGenerator,
-      quality,
+      renderQuality,
       sharedCloudShadow,
     );
-    const sharedWind: WindUniformState = { timeSec: 0, windVec: new Vector3(0.35, 0.45, 0.25) };
     const effects = new EnvironmentEffects(
       track,
       scene,
       assets,
       sunDirToSky,
       trackVisuals.flagMeshes,
-      quality,
+      renderQuality,
       isSoftwareGl,
       sharedWind,
       'school',
@@ -408,9 +306,8 @@ export class SchoolEnvironmentManager {
         effects.dispose();
         trackVisuals.dispose();
         meshes.forEach((m) => m.dispose());
-        mats.forEach((m) => m.dispose());
-        textures.forEach((t) => t.dispose());
         pipeline?.dispose();
+        shadowGenerator?.dispose();
         sunLight.dispose();
         hemiLight.dispose();
         root.dispose();

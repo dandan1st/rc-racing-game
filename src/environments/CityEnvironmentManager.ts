@@ -4,79 +4,22 @@ import {
   ColorCurves,
   DefaultRenderingPipeline,
   DirectionalLight,
-  DynamicTexture,
   HemisphericLight,
   ImageProcessingConfiguration,
+  Matrix,
   Mesh,
-  MeshBuilder,
-  PBRMaterial,
+  Quaternion,
   Scene,
   ShadowGenerator,
-  Texture,
   TransformNode,
   Vector3,
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
-import { DirtShaderPlugin } from '../tracks/DirtShaderPlugin';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import { CloudShadowPlugin, createDefaultCloudShadowState } from './CloudShadowPlugin';
-import type { WindUniformState } from './VegetationWindPlugin';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
-
-function createCityFacadeTexture(scene: Scene, name: string): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(name, size, scene, true);
-  const ctx = tex.getContext();
-
-  // Architectural concrete/aluminum curtain wall base
-  ctx.fillStyle = '#333b46';
-  ctx.fillRect(0, 0, size, size);
-
-  const cols = 8;
-  const rows = 12;
-  const cellW = size / cols;
-  const cellH = size / rows;
-
-  for (let r = 0; r < rows; r++) {
-    // Horizontal concrete spandrel band
-    ctx.fillStyle = r % 3 === 0 ? '#454e59' : '#3a424d';
-    ctx.fillRect(0, r * cellH, size, 4);
-
-    for (let c = 0; c < cols; c++) {
-      const x = c * cellW + 4;
-      const y = r * cellH + 5;
-      const w = cellW - 8;
-      const h = cellH - 8;
-      const hash = Math.abs(Math.sin((r * 31 + c * 17) * 12.9898) * 43758.5453) % 1;
-
-      if (hash > 0.82) {
-        // Warm interior office glow
-        ctx.fillStyle = '#d4b882';
-      } else if (hash > 0.65) {
-        // Cool sky reflection tint
-        ctx.fillStyle = '#6f8ea8';
-      } else {
-        // Deep tinted glass bay
-        ctx.fillStyle = '#486075';
-      }
-      ctx.fillRect(x, y, w, h);
-
-      // Mullion highlight
-      ctx.fillStyle = 'rgba(205, 224, 240, 0.22)';
-      ctx.fillRect(x, y, w, 2);
-    }
-  }
-
-  tex.update(false);
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = 2;
-  tex.vScale = 4;
-  return tex;
-}
 
 export class CityEnvironmentManager {
   public buildEnvironment(
@@ -88,11 +31,8 @@ export class CityEnvironmentManager {
   ): { env: any; shadowGenerator: ShadowGenerator | null } {
     const root = new TransformNode('cityEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
-    const mats: PBRMaterial[] = [];
-    const textures: DynamicTexture[] = [];
     const colliders: ObstacleCollider[] = [];
 
-    // 1. Urban Golden Hour Sunlight
     const sunDirFromSky = new Vector3(-0.35, -0.82, -0.45).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('city', sunDirToSky);
@@ -104,20 +44,17 @@ export class CityEnvironmentManager {
     sunLight.specular = new Color3(1.0, 0.96, 0.9);
     sunLight.intensity = baseSunIntensity;
 
-    // 2. Urban Sky & Ground Ambient Fill
     const hemiLight = new HemisphericLight('cityHemiLight', new Vector3(0, 1, 0), scene);
     hemiLight.diffuse = new Color3(0.58, 0.72, 0.88);
     hemiLight.groundColor = new Color3(0.20, 0.22, 0.24);
     hemiLight.intensity = 0.68;
 
-    // 3. City Atmosphere / Distance Fog
     scene.clearColor = new Color4(0.68, 0.76, 0.84, 1.0);
     scene.fogMode = Scene.FOGMODE_LINEAR;
     scene.fogStart = 125.0;
     scene.fogEnd = 360.0;
     scene.fogColor = new Color3(0.68, 0.77, 0.84);
 
-    // 4. Shadows
     const useShadows = !isSoftwareGl && quality !== 'low';
     let shadowGenerator: ShadowGenerator | null = null;
     if (useShadows) {
@@ -128,7 +65,6 @@ export class CityEnvironmentManager {
       sunLight.shadowMaxZ = 240;
     }
 
-    // 5. Balanced ACES Tone Mapping
     const imgCfg = scene.imageProcessingConfiguration;
     imgCfg.toneMappingEnabled = true;
     imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -144,7 +80,6 @@ export class CityEnvironmentManager {
     imgCfg.colorCurves = curves;
     imgCfg.colorCurvesEnabled = true;
 
-    // 6. Post-Processing Pipeline
     let pipeline: DefaultRenderingPipeline | null = null;
     if (!isSoftwareGl && quality !== 'low') {
       pipeline = new DefaultRenderingPipeline('cityPipeline', true, scene, scene.cameras);
@@ -159,7 +94,6 @@ export class CityEnvironmentManager {
       }
     }
 
-    // 7. Urban Asphalt Ground Grid, Curbed Plazas & Sidewalks
     const minX = -190;
     const maxX = 220;
     const minZ = -170;
@@ -193,7 +127,6 @@ export class CityEnvironmentManager {
         positions.push(x, y, z);
         uvs.push(vx * 54, vz * 54);
 
-        // Clean urban plaza sidewalks & city street verges
         let r = 0.52;
         let g = 0.54;
         let b = 0.56;
@@ -237,38 +170,46 @@ export class CityEnvironmentManager {
     cityGround.parent = root;
     cityGround.receiveShadows = true;
 
-    const groundMat = assets.createPBRMaterial('cityGroundMat', {
-      albedoTex: assets.asphaltAlbedo,
-      bumpTex: assets.asphaltNormal,
-      metallicTex: assets.asphaltOrm,
-      color: Color3.White(),
-      roughness: 1.0,
+    const renderQuality: GraphicsQuality = isSoftwareGl ? 'low' : quality;
+    const sharedCloudShadow = assets.sharedCloudShadow;
+    sharedCloudShadow.lowQuality = isSoftwareGl || renderQuality === 'low';
+    const sharedWind = assets.sharedWind;
+
+    // Shared Materials & Textures from AssetManager libraries
+    const groundMat = assets.getMaterialPreset('asphalt', {
+      variant: 'cityGround',
+      quality: renderQuality,
       metallic: 0.02,
+      dirtMode: 'urbanGround',
+      cloudShadow: sharedCloudShadow,
     });
-    new DirtShaderPlugin(groundMat, 'urbanGround');
     cityGround.material = groundMat;
     meshes.push(cityGround);
-    mats.push(groundMat);
 
-    // 8. Architectural Downtown Skyscrapers (Curtain-Wall Facade Texture + Stepped Podiums + Rooftop Penthouses)
-    const facadeTex = createCityFacadeTexture(scene, 'cityFacadeTex');
-    textures.push(facadeTex);
-
+    const facadeTex = assets.textureLibrary.getFacadeTexture('city');
     const bldgMat = assets.createPBRMaterial('buildingMat', {
+      quality: renderQuality,
       albedoTex: facadeTex,
       color: new Color3(0.92, 0.94, 0.98),
       roughness: 0.36,
       metallic: 0.38,
+      cloudShadow: sharedCloudShadow,
+      cloudShadowIntensity: 0.8,
     });
-    const podiumMat = assets.createPBRMaterial('buildingPodiumMat', {
-      albedoTex: assets.asphaltAlbedo,
-      bumpTex: assets.asphaltNormal,
-      color: new Color3(0.54, 0.56, 0.60),
+    const podiumMat = assets.getMaterialPreset('concrete', {
+      variant: 'buildingPodium',
+      quality: renderQuality,
+      tint: new Color3(0.54, 0.56, 0.60),
       roughness: 0.78,
       metallic: 0.05,
+      dirtMode: false,
+      cloudShadow: sharedCloudShadow,
+      cloudShadowIntensity: 0.8,
     });
-    const lampMetalMat = assets.createPBRMaterial('cityLampMat', {
-      color: new Color3(0.18, 0.2, 0.23),
+    const lampMetalMat = assets.getMaterialPreset('metal', {
+      variant: 'cityLamp',
+      quality: renderQuality,
+      tint: new Color3(0.18, 0.2, 0.23),
       roughness: 0.38,
       metallic: 0.8,
     });
@@ -278,23 +219,11 @@ export class CityEnvironmentManager {
       roughness: 0.2,
       metallic: 0.0,
     });
-    mats.push(bldgMat, podiumMat, lampMetalMat, lampGlowMat);
 
-    const bldgProto = MeshBuilder.CreateBox('protoBldg', { width: 14, height: 42, depth: 14 }, scene);
-    bldgProto.material = bldgMat;
-    bldgProto.isVisible = false;
-    meshes.push(bldgProto);
-
-    const crownProto = MeshBuilder.CreateBox('protoBldgCrown', { width: 9, height: 7, depth: 9 }, scene);
-    crownProto.material = podiumMat;
-    crownProto.isVisible = false;
-    meshes.push(crownProto);
-
-    const podiumProto = MeshBuilder.CreateBox('protoBldgPodium', { width: 17.5, height: 5.5, depth: 17.5 }, scene);
-    podiumProto.material = podiumMat;
-    podiumProto.isVisible = false;
-    meshes.push(podiumProto);
-
+    // Skyline Buildings & Streetlamps batched via ThinInstances from ProceduralGeometryLibrary
+    const towerMats: Matrix[] = [];
+    const podiumMats: Matrix[] = [];
+    const crownMats: Matrix[] = [];
     for (let b = 0; b < 32; b++) {
       const angle = (b / 32) * Math.PI * 2;
       const radius = 108 + (b % 3) * 24;
@@ -304,36 +233,19 @@ export class CityEnvironmentManager {
       const sx = 0.85 + (b % 4) * 0.22;
       const sz = 0.85 + ((b + 1) % 4) * 0.22;
 
-      const pod = podiumProto.createInstance(`podium_${b}`);
-      pod.parent = root;
-      pod.position.set(bx, 2.75, bz);
-      pod.scaling.set(sx, 1, sz);
-
-      const inst = bldgProto.createInstance(`tower_${b}`);
-      inst.parent = root;
-      inst.position.set(bx, bH * 0.5, bz);
-      inst.scaling.set(sx, bH / 42, sz);
-
-      const crown = crownProto.createInstance(`crown_${b}`);
-      crown.parent = root;
-      crown.position.set(bx, bH + 3.0, bz);
-      crown.scaling.set(sx * 0.9, 0.7 + (b % 2) * 0.5, sz * 0.9);
-
-      if (shadowGenerator && !isSoftwareGl) {
-        shadowGenerator.addShadowCaster(inst, false);
-        shadowGenerator.addShadowCaster(pod, false);
-      }
+      podiumMats.push(Matrix.Compose(new Vector3(sx, 1, sz), Quaternion.Identity(), new Vector3(bx, 2.75, bz)));
+      towerMats.push(Matrix.Compose(new Vector3(sx, bH / 42, sz), Quaternion.Identity(), new Vector3(bx, bH * 0.5, bz)));
+      crownMats.push(
+        Matrix.Compose(
+          new Vector3(sx * 0.9, 0.7 + (b % 2) * 0.5, sz * 0.9),
+          Quaternion.Identity(),
+          new Vector3(bx, bH + 3.0, bz),
+        ),
+      );
     }
 
-    // Boulevard Streetlamps cleanly outside drivable corridor
-    const poleProto = MeshBuilder.CreateCylinder('cityPoleProto', { diameter: 0.16, height: 5.2, tessellation: 8 }, scene);
-    poleProto.material = lampMetalMat;
-    poleProto.isVisible = false;
-    const bulbProto = MeshBuilder.CreateBox('cityBulbProto', { width: 0.8, height: 0.16, depth: 0.34 }, scene);
-    bulbProto.material = lampGlowMat;
-    bulbProto.isVisible = false;
-    meshes.push(poleProto, bulbProto);
-
+    const poleMats: Matrix[] = [];
+    const bulbMats: Matrix[] = [];
     for (let i = 10; i < track.samples.length; i += 24) {
       const s = track.samples[i];
       if (s.isBridge || s.isRamp) continue;
@@ -346,40 +258,52 @@ export class CityEnvironmentManager {
       const ly = (s.position.y + 0.14) * (1 - smoothLat) + 0.14 * smoothLat;
       const yaw = Math.atan2(s.tangent.x, s.tangent.z);
 
-      const pInst = poleProto.createInstance(`cPole_${i}`);
-      pInst.parent = root;
-      pInst.position.set(lx, ly + 2.6, lz);
-      pInst.isPickable = false;
-
-      const bInst = bulbProto.createInstance(`cBulb_${i}`);
-      bInst.parent = root;
-      bInst.position.set(lx - s.flatRight.x * side * 0.38, ly + 5.15, lz - s.flatRight.z * side * 0.38);
-      bInst.rotation.y = yaw + Math.PI * 0.5;
-      bInst.isPickable = false;
+      poleMats.push(Matrix.Translation(lx, ly + 2.6, lz));
+      bulbMats.push(
+        Matrix.Compose(
+          Vector3.One(),
+          Quaternion.RotationYawPitchRoll(yaw + Math.PI * 0.5, 0, 0),
+          new Vector3(lx - s.flatRight.x * side * 0.38, ly + 5.15, lz - s.flatRight.z * side * 0.38),
+        ),
+      );
     }
 
-    const sharedCloudShadow = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
-    new CloudShadowPlugin(groundMat, sharedCloudShadow, 1.0);
-    new CloudShadowPlugin(bldgMat, sharedCloudShadow, 0.8);
-    new CloudShadowPlugin(podiumMat, sharedCloudShadow, 0.8);
+    const addBatch = (
+      geomId: Parameters<AssetManager['getGeometry']>[0],
+      name: string,
+      mat: typeof bldgMat,
+      matrices: Matrix[],
+      castShadow = false,
+    ) => {
+      const proto = assets.getGeometry(geomId, { quality: renderQuality });
+      const batch = assets.geometryLibrary.createInstanceMesh(proto, name, mat, root, matrices, {
+        castShadow,
+        shadowGenerator,
+      });
+      if (batch) meshes.push(batch);
+    };
 
-    // 9. Track Visuals & Effects
+    addBatch('struct:cityPodium', 'cityPodiums_batch', podiumMat, podiumMats, true);
+    addBatch('struct:cityTower', 'cityTowers_batch', bldgMat, towerMats, true);
+    addBatch('struct:cityCrown', 'cityCrowns_batch', podiumMat, crownMats, false);
+    addBatch('struct:cityLampPole', 'cityLampPoles_batch', lampMetalMat, poleMats, false);
+    addBatch('struct:cityLampBulb', 'cityLampBulbs_batch', lampGlowMat, bulbMats, false);
+
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
       assets,
       shadowGenerator,
-      quality,
+      renderQuality,
       sharedCloudShadow,
     );
-    const sharedWind: WindUniformState = { timeSec: 0, windVec: new Vector3(0.3, 0.4, 0.2) };
     const effects = new EnvironmentEffects(
       track,
       scene,
       assets,
       sunDirToSky,
       trackVisuals.flagMeshes,
-      quality,
+      renderQuality,
       isSoftwareGl,
       sharedWind,
       'city',
@@ -402,9 +326,8 @@ export class CityEnvironmentManager {
         effects.dispose();
         trackVisuals.dispose();
         meshes.forEach((m) => m.dispose());
-        mats.forEach((m) => m.dispose());
-        textures.forEach((t) => t.dispose());
         pipeline?.dispose();
+        shadowGenerator?.dispose();
         sunLight.dispose();
         hemiLight.dispose();
         root.dispose();

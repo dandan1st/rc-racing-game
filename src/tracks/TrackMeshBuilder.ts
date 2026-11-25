@@ -1,18 +1,19 @@
 import {
   Color3,
-  InstancedMesh,
+  Matrix,
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  Quaternion,
   Scene,
   ShadowGenerator,
   TransformNode,
+  Vector3,
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from './TrackGenerator';
-import { DirtShaderPlugin } from './DirtShaderPlugin';
-import { CloudShadowPlugin, CloudShadowUniformState } from '../environments/CloudShadowPlugin';
+import { CloudShadowUniformState } from '../environments/CloudShadowPlugin';
 import type { GraphicsQuality, SurfaceType, TrackSample } from '../types/game';
 
 export interface BuiltTrackVisuals {
@@ -107,10 +108,10 @@ export function buildTrackVisuals(
 ): BuiltTrackVisuals {
   const root = new TransformNode('trackVisuals', scene);
   const meshes: Mesh[] = [];
-  const instances: InstancedMesh[] = [];
-  const materials: PBRMaterial[] = [];
+  const localMaterials: PBRMaterial[] = [];
   const startLights: PBRMaterial[] = [];
   const flagMeshes: Mesh[] = [];
+  const cs = cloudShadow ?? assets.sharedCloudShadow;
 
   const registerMesh = (m: Mesh, castShadow = false) => {
     m.parent = root;
@@ -121,39 +122,37 @@ export function buildTrackVisuals(
     return m;
   };
 
-  // Full PBR Surface Materials with Procedural Multi-Layer Soil/Gravel/Tire-Rut Detail
-  const dirtMat = assets.createPBRMaterial('trackDirtMat', {
-    albedoTex: assets.dirtAlbedo,
-    bumpTex: assets.dirtNormal,
-    metallicTex: assets.dirtOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.0,
+  // Shared PBR Surface Materials acquired from ProceduralMaterialLibrary (cached & shared across tracks)
+  const dirtMat = assets.getMaterialPreset('dirt', {
+    variant: 'track',
+    quality,
+    cloudShadow: cs,
   });
-  new DirtShaderPlugin(dirtMat, 'dirt');
-
-  const woodMat = assets.createPBRMaterial('trackWoodMat', {
-    albedoTex: assets.woodAlbedo,
-    bumpTex: assets.woodNormal,
-    metallicTex: assets.woodOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.08,
+  const woodMat = assets.getMaterialPreset('wood', {
+    variant: 'trackBridge',
+    quality,
+    cloudShadow: cs,
   });
-  new DirtShaderPlugin(woodMat, 'wood');
-
-  const gravelMat = assets.createPBRMaterial('trackGravelMat', {
-    albedoTex: assets.gravelAlbedo,
-    bumpTex: assets.gravelNormal,
-    metallicTex: assets.gravelOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.02,
+  const gravelMat = assets.getMaterialPreset('gravel', {
+    variant: 'track',
+    quality,
+    cloudShadow: cs,
   });
-  new DirtShaderPlugin(gravelMat, 'gravel');
+  const asphaltMat = assets.getMaterialPreset('asphalt', {
+    variant: 'track',
+    quality,
+    cloudShadow: cs,
+  });
+  const concreteMat = assets.getMaterialPreset('concrete', {
+    variant: 'track',
+    quality,
+    cloudShadow: cs,
+  });
 
   const isPavedTrack = track.samples.some((s) => s.surface === 'asphalt' || s.surface === 'concrete');
   const shoulderMat = assets.createPBRMaterial('trackShoulderMat', {
+    variant: isPavedTrack ? 'paved' : 'unpaved',
+    quality,
     albedoTex: isPavedTrack ? assets.asphaltAlbedo : assets.dirtAlbedo,
     bumpTex: isPavedTrack ? assets.asphaltNormal : assets.dirtNormal,
     metallicTex: isPavedTrack ? assets.asphaltOrm : assets.dirtOrm,
@@ -161,30 +160,34 @@ export function buildTrackVisuals(
     roughness: 1.0,
     metallic: 0.0,
     alpha: isPavedTrack ? 1.0 : 0.99,
+    dirtMode: isPavedTrack ? 'concrete' : 'shoulder',
+    cloudShadow: cs,
   });
   if (!isPavedTrack) {
     shoulderMat.needDepthPrePass = false;
   }
-  new DirtShaderPlugin(shoulderMat, isPavedTrack ? 'concrete' : 'shoulder');
 
-  const timberDarkMat = assets.createPBRMaterial('timberDarkMat', {
-    albedoTex: assets.woodAlbedo,
-    bumpTex: assets.woodNormal,
-    metallicTex: assets.woodOrm,
-    color: new Color3(0.65, 0.56, 0.48),
+  const timberDarkMat = assets.getMaterialPreset('wood', {
+    variant: 'timberDark',
+    quality,
+    tint: new Color3(0.65, 0.56, 0.48),
     roughness: 0.92,
     metallic: 0.04,
+    dirtMode: false,
+    cloudShadow: cs,
   });
 
   const curbRedMat = assets.createPBRMaterial('curbRedMat', {
     color: new Color3(0.84, 0.16, 0.13),
     roughness: 0.58,
     metallic: 0.04,
+    cloudShadow: cs,
   });
   const curbWhiteMat = assets.createPBRMaterial('curbWhiteMat', {
     color: new Color3(0.9, 0.88, 0.84),
     roughness: 0.58,
     metallic: 0.04,
+    cloudShadow: cs,
   });
   const rampTrimMat = assets.createPBRMaterial('rampTrimMat', {
     albedoTex: assets.woodAlbedo,
@@ -192,6 +195,7 @@ export function buildTrackVisuals(
     color: new Color3(0.95, 0.68, 0.16),
     roughness: 0.62,
     metallic: 0.06,
+    cloudShadow: cs,
   });
   const tireBarrierBlackMat = assets.createPBRMaterial('tireBarrierBlack', {
     albedoTex: assets.tireTreadAlbedo,
@@ -199,59 +203,20 @@ export function buildTrackVisuals(
     color: new Color3(0.65, 0.65, 0.68),
     roughness: 0.88,
     metallic: 0.02,
+    cloudShadow: cs,
   });
   const tireBarrierRedMat = assets.createPBRMaterial('tireBarrierRed', {
     color: new Color3(0.82, 0.16, 0.14),
     roughness: 0.72,
     metallic: 0.02,
+    cloudShadow: cs,
   });
   const tireBarrierWhiteMat = assets.createPBRMaterial('tireBarrierWhite', {
     color: new Color3(0.9, 0.89, 0.86),
     roughness: 0.72,
     metallic: 0.02,
+    cloudShadow: cs,
   });
-
-  const asphaltMat = assets.createPBRMaterial('trackAsphaltMat', {
-    albedoTex: assets.asphaltAlbedo,
-    bumpTex: assets.asphaltNormal,
-    metallicTex: assets.asphaltOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.03,
-  });
-  new DirtShaderPlugin(asphaltMat, 'asphalt');
-
-  const concreteMat = assets.createPBRMaterial('trackConcreteMat', {
-    albedoTex: assets.concreteAlbedo,
-    bumpTex: assets.concreteNormal,
-    metallicTex: assets.concreteOrm,
-    color: Color3.White(),
-    roughness: 1.0,
-    metallic: 0.03,
-  });
-  new DirtShaderPlugin(concreteMat, 'concrete');
-
-  materials.push(
-    dirtMat,
-    woodMat,
-    gravelMat,
-    asphaltMat,
-    concreteMat,
-    shoulderMat,
-    timberDarkMat,
-    curbRedMat,
-    curbWhiteMat,
-    rampTrimMat,
-    tireBarrierBlackMat,
-    tireBarrierRedMat,
-    tireBarrierWhiteMat,
-  );
-
-  if (cloudShadow) {
-    for (const mat of materials) {
-      new CloudShadowPlugin(mat, cloudShadow, 1.0);
-    }
-  }
 
   // 1. Track Shoulders & Road Surface Ribbons
   const samples = track.samples;
@@ -303,12 +268,40 @@ export function buildTrackVisuals(
     }
   }
 
-  // 2. Elevated Wooden Bridge Deck Underside, Timber Guardrails & Support Pilings
+  // Helper to batch thin instances cleanly via ProceduralGeometryLibrary
+  const emitThinBatch = (
+    geomId: Parameters<AssetManager['getGeometry']>[0],
+    batchName: string,
+    mat: PBRMaterial,
+    transforms: Matrix[],
+    castShadow = false,
+  ) => {
+    if (transforms.length === 0) return;
+    const proto = assets.getGeometry(geomId, { quality });
+    const batch = assets.geometryLibrary.createInstanceMesh(
+      proto,
+      batchName,
+      mat,
+      root,
+      transforms,
+      { castShadow, shadowGenerator },
+    );
+    if (batch) meshes.push(batch);
+  };
+
+  // 2. Elevated Wooden Bridge Deck Underside, Timber Guardrails & Support Pilings (Batched ThinInstances)
+  const bPostMats: Matrix[] = [];
+  const bPilingMats: Matrix[] = [];
+  const bRailMats: Matrix[] = [];
+  const bCrossMats: Matrix[] = [];
+  const bDeckMats: Matrix[] = [];
+
   for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
     if (!s.isBridge) continue;
     const halfW = s.width * 0.5;
     const yaw = Math.atan2(s.tangent.x, s.tangent.z);
+    const qYaw = Quaternion.RotationYawPitchRoll(yaw, 0, 0);
 
     for (const side of [-1, 1]) {
       const rx = s.position.x + s.right.x * (side * (halfW + 0.18));
@@ -316,131 +309,94 @@ export function buildTrackVisuals(
       const rz = s.position.z + s.right.z * (side * (halfW + 0.18));
 
       if (i % 4 === 0) {
-        const post = registerMesh(
-          MeshBuilder.CreateBox(`bPost_${i}_${side}`, { width: 0.28, height: 1.05, depth: 0.28 }, scene),
-          true,
-        );
-        post.position.set(rx, ry + 0.38, rz);
-        post.rotation.y = yaw;
-        post.material = timberDarkMat;
+        bPostMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(rx, ry + 0.38, rz)));
 
         const pilingH = Math.max(1.8, ry + 1.6);
-        const piling = registerMesh(
-          MeshBuilder.CreateCylinder(
-            `bPiling_${i}_${side}`,
-            { diameter: 0.42, height: pilingH, tessellation: 10 },
-            scene,
+        bPilingMats.push(
+          Matrix.Compose(
+            new Vector3(1, pilingH, 1),
+            Quaternion.Identity(),
+            new Vector3(
+              s.position.x + s.right.x * (side * (halfW - 0.55)),
+              ry - pilingH * 0.5,
+              s.position.z + s.right.z * (side * (halfW - 0.55)),
+            ),
           ),
-          true,
         );
-        piling.position.set(
-          s.position.x + s.right.x * (side * (halfW - 0.55)),
-          ry - pilingH * 0.5,
-          s.position.z + s.right.z * (side * (halfW - 0.55)),
-        );
-        piling.material = timberDarkMat;
       }
 
-      const rail = registerMesh(
-        MeshBuilder.CreateBox(`bRail_${i}_${side}`, { width: 0.22, height: 0.24, depth: 2.2 }, scene),
-        true,
-      );
-      rail.position.set(rx, ry + 0.68, rz);
-      rail.rotation.y = yaw;
-      rail.material = rampTrimMat;
+      bRailMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(rx, ry + 0.68, rz)));
     }
 
     if (i % 4 === 0) {
-      const crossBrace = registerMesh(
-        MeshBuilder.CreateBox(`bCross_${i}`, { width: s.width - 0.4, height: 0.22, depth: 0.22 }, scene),
-        false,
+      bCrossMats.push(
+        Matrix.Compose(
+          new Vector3(s.width - 0.4, 1, 1),
+          qYaw,
+          new Vector3(s.position.x, s.position.y - 1.15, s.position.z),
+        ),
       );
-      crossBrace.position.set(s.position.x, s.position.y - 1.15, s.position.z);
-      crossBrace.rotation.y = yaw;
-      crossBrace.material = timberDarkMat;
     }
 
-    const beam = registerMesh(
-      MeshBuilder.CreateBox(`bDeck_${i}`, { width: s.width + 0.6, height: 0.44, depth: 2.08 }, scene),
-      true,
+    bDeckMats.push(
+      Matrix.Compose(
+        new Vector3(s.width + 0.6, 1, 1),
+        qYaw,
+        new Vector3(s.position.x, s.position.y - 0.2, s.position.z),
+      ),
     );
-    beam.position.set(s.position.x, s.position.y - 0.2, s.position.z);
-    beam.rotation.y = yaw;
-    beam.material = timberDarkMat;
   }
 
-  // 3. Jump Ramp Timber Crib Support Walls & Safety Side Rails
+  emitThinBatch('struct:bridgePost', 'bridgePosts_batch', timberDarkMat, bPostMats, true);
+  emitThinBatch('struct:bridgePiling', 'bridgePilings_batch', timberDarkMat, bPilingMats, true);
+  emitThinBatch('struct:bridgeRail', 'bridgeRails_batch', rampTrimMat, bRailMats, true);
+  emitThinBatch('struct:bridgeCrossBrace', 'bridgeBraces_batch', timberDarkMat, bCrossMats, false);
+  emitThinBatch('struct:bridgeDeck', 'bridgeDecks_batch', timberDarkMat, bDeckMats, true);
+
+  // 3. Jump Ramp Timber Crib Support Walls & Safety Side Rails (Batched ThinInstances)
+  const rSkirtMats: Matrix[] = [];
+  const rCapMats: Matrix[] = [];
   for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
     if (!s.isRamp) continue;
     const halfW = s.width * 0.5;
     const rYaw = Math.atan2(s.tangent.x, s.tangent.z);
+    const qYaw = Quaternion.RotationYawPitchRoll(rYaw, 0, 0);
     for (const side of [-1, 1]) {
-      const skirt = registerMesh(
-        MeshBuilder.CreateBox(`rSkirt_${i}_${side}`, { width: 0.34, height: 2.75, depth: 2.15 }, scene),
-        true,
+      rSkirtMats.push(
+        Matrix.Compose(
+          new Vector3(0.34, 2.75 / 0.44, 2.15 / 2.08),
+          qYaw,
+          new Vector3(
+            s.position.x + s.right.x * (side * (halfW + 0.14)),
+            s.position.y - 1.32,
+            s.position.z + s.right.z * (side * (halfW + 0.14)),
+          ),
+        ),
       );
-      skirt.position.set(
-        s.position.x + s.right.x * (side * (halfW + 0.14)),
-        s.position.y - 1.32,
-        s.position.z + s.right.z * (side * (halfW + 0.14)),
+      rCapMats.push(
+        Matrix.Compose(
+          new Vector3(0.38, 0.18 / 0.44, 2.18 / 2.08),
+          qYaw,
+          new Vector3(
+            s.position.x + s.right.x * (side * (halfW + 0.14)),
+            s.position.y + 0.1,
+            s.position.z + s.right.z * (side * (halfW + 0.14)),
+          ),
+        ),
       );
-      skirt.rotation.y = rYaw;
-      skirt.material = timberDarkMat;
-
-      const capRail = registerMesh(
-        MeshBuilder.CreateBox(`rCap_${i}_${side}`, { width: 0.38, height: 0.18, depth: 2.18 }, scene),
-        false,
-      );
-      capRail.position.set(
-        s.position.x + s.right.x * (side * (halfW + 0.14)),
-        s.position.y + 0.1,
-        s.position.z + s.right.z * (side * (halfW + 0.14)),
-      );
-      capRail.rotation.y = rYaw;
-      capRail.material = rampTrimMat;
     }
   }
+  emitThinBatch('struct:bridgeDeck', 'rampSkirts_batch', timberDarkMat, rSkirtMats, true);
+  emitThinBatch('struct:bridgeDeck', 'rampCaps_batch', rampTrimMat, rCapMats, false);
 
-  // 4. Instanced Corner Curbs & Stacked Tire Barriers
-  const curbProto = MeshBuilder.CreateBox('proto_curb', { width: 0.68, height: 0.15, depth: 2.02 }, scene);
-  curbProto.isVisible = false;
-  curbProto.material = curbRedMat;
-  meshes.push(curbProto);
-
-  const curbWProto = MeshBuilder.CreateBox('proto_curbW', { width: 0.68, height: 0.15, depth: 2.02 }, scene);
-  curbWProto.isVisible = false;
-  curbWProto.material = curbWhiteMat;
-  meshes.push(curbWProto);
-
-  const tireProtoBlack = MeshBuilder.CreateTorus(
-    'proto_tBarB',
-    { diameter: 0.95, thickness: 0.36, tessellation: 14 },
-    scene,
-  );
-  tireProtoBlack.isVisible = false;
-  tireProtoBlack.material = tireBarrierBlackMat;
-  meshes.push(tireProtoBlack);
-
-  const tireProtoRed = MeshBuilder.CreateTorus(
-    'proto_tBarR',
-    { diameter: 0.95, thickness: 0.36, tessellation: 14 },
-    scene,
-  );
-  tireProtoRed.isVisible = false;
-  tireProtoRed.material = tireBarrierRedMat;
-  meshes.push(tireProtoRed);
-
-  const tireProtoWhite = MeshBuilder.CreateTorus(
-    'proto_tBarW',
-    { diameter: 0.95, thickness: 0.36, tessellation: 14 },
-    scene,
-  );
-  tireProtoWhite.isVisible = false;
-  tireProtoWhite.material = tireBarrierWhiteMat;
-  meshes.push(tireProtoWhite);
-
+  // 4. Batched Corner Curbs & Stacked Tire Barriers (ThinInstances via ProceduralGeometryLibrary)
   const showBarriers = quality !== 'low';
+  const curbRedMats: Matrix[] = [];
+  const curbWhiteMats: Matrix[] = [];
+  const tireBlackMats: Matrix[] = [];
+  const tireRedMats: Matrix[] = [];
+  const tireWhiteMats: Matrix[] = [];
 
   for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
@@ -449,55 +405,47 @@ export function buildTrackVisuals(
     if (curv > 0.021) {
       const outerSide = s.curvature > 0 ? -1 : 1;
       const halfW = s.width * 0.5;
-      const proto = Math.floor(i / 2) % 2 === 0 ? curbProto : curbWProto;
-      const inst = proto.createInstance(`curb_${i}`);
-      inst.parent = root;
-      inst.position.set(
-        s.position.x + s.right.x * (outerSide * (halfW + 0.18)),
-        s.position.y + s.right.y * (outerSide * (halfW + 0.18)) + 0.04,
-        s.position.z + s.right.z * (outerSide * (halfW + 0.18)),
+      const yaw = Math.atan2(s.tangent.x, s.tangent.z);
+      const qYaw = Quaternion.RotationYawPitchRoll(yaw, 0, 0);
+      const curbM = Matrix.Compose(
+        Vector3.One(),
+        qYaw,
+        new Vector3(
+          s.position.x + s.right.x * (outerSide * (halfW + 0.18)),
+          s.position.y + s.right.y * (outerSide * (halfW + 0.18)) + 0.04,
+          s.position.z + s.right.z * (outerSide * (halfW + 0.18)),
+        ),
       );
-      inst.rotation.y = Math.atan2(s.tangent.x, s.tangent.z);
-      instances.push(inst);
+      if (Math.floor(i / 2) % 2 === 0) curbRedMats.push(curbM);
+      else curbWhiteMats.push(curbM);
 
-      // Stacked tire barriers on tight hairpins & fast outside corners
       if (showBarriers && curv > 0.032 && i % 4 === 0) {
-        const tProto =
-          Math.floor(i / 4) % 3 === 0
-            ? tireProtoRed
-            : Math.floor(i / 4) % 3 === 1
-              ? tireProtoWhite
-              : tireProtoBlack;
+        const bucket = Math.floor(i / 4) % 3;
+        const targetArr =
+          bucket === 0 ? tireRedMats : bucket === 1 ? tireWhiteMats : tireBlackMats;
         for (let stack = 0; stack < 2; stack++) {
-          const tInst = tProto.createInstance(`tireBar_${i}_${stack}`);
-          tInst.parent = root;
-          tInst.position.set(
-            s.position.x + s.flatRight.x * (outerSide * (halfW + 1.05)),
-            s.position.y + 0.18 + stack * 0.34,
-            s.position.z + s.flatRight.z * (outerSide * (halfW + 1.05)),
+          targetArr.push(
+            Matrix.Translation(
+              s.position.x + s.flatRight.x * (outerSide * (halfW + 1.05)),
+              s.position.y + 0.18 + stack * 0.34,
+              s.position.z + s.flatRight.z * (outerSide * (halfW + 1.05)),
+            ),
           );
-          instances.push(tInst);
         }
       }
     }
   }
 
+  emitThinBatch('infra:curb', 'curbsRed_batch', curbRedMat, curbRedMats);
+  emitThinBatch('infra:curb', 'curbsWhite_batch', curbWhiteMat, curbWhiteMats);
+  emitThinBatch('infra:tireBarrier', 'tireBarrierBlack_batch', tireBarrierBlackMat, tireBlackMats);
+  emitThinBatch('infra:tireBarrier', 'tireBarrierRed_batch', tireBarrierRedMat, tireRedMats);
+  emitThinBatch('infra:tireBarrier', 'tireBarrierWhite_batch', tireBarrierWhiteMat, tireWhiteMats);
+
   // 4b. Non-colliding 1:10 scale angular pebbles & soil clods along dirt/gravel track shoulders
   if (quality !== 'low') {
-    const pebbleProto = MeshBuilder.CreateIcoSphere('protoShoulderPebble', { radius: 0.11, subdivisions: 1 }, scene);
-    pebbleProto.scaling.set(1.25, 0.52, 0.95);
-    pebbleProto.material = gravelMat;
-    pebbleProto.isVisible = false;
-    pebbleProto.isPickable = false;
-    meshes.push(pebbleProto);
-
-    const clodProto = MeshBuilder.CreateIcoSphere('protoShoulderClod', { radius: 0.12, subdivisions: 1 }, scene);
-    clodProto.scaling.set(1.15, 0.45, 1.05);
-    clodProto.material = dirtMat;
-    clodProto.isVisible = false;
-    clodProto.isPickable = false;
-    meshes.push(clodProto);
-
+    const pebbleMats: Matrix[] = [];
+    const clodMats: Matrix[] = [];
     let pebbleCount = 0;
     const step = quality === 'ultra' ? 2 : 3;
     for (let i = 0; i < samples.length && pebbleCount < 240; i += step) {
@@ -511,17 +459,19 @@ export function buildTrackVisuals(
       const px = s.position.x + s.right.x * lat;
       const pz = s.position.z + s.right.z * lat;
       const py = s.position.y + s.right.y * lat - 0.03;
+      const sc = 0.65 + ((hash * 7.3) % 0.85);
 
-      const proto = s.surface === 'gravel' || hash > 0.42 ? pebbleProto : clodProto;
-      const pInst = proto.createInstance(`shStone_${pebbleCount++}`);
-      pInst.parent = root;
-      pInst.position.set(px, py, pz);
-      pInst.rotation.set(0.08, hash * Math.PI * 2, 0.06);
-      const sc = 0.65 + (hash * 7.3 % 0.85);
-      pInst.scaling.scaleInPlace(sc);
-      pInst.isPickable = false;
-      instances.push(pInst);
+      const m = Matrix.Compose(
+        new Vector3(sc, sc, sc),
+        Quaternion.RotationYawPitchRoll(hash * Math.PI * 2, 0.08, 0.06),
+        new Vector3(px, py, pz),
+      );
+      if (s.surface === 'gravel' || hash > 0.42) pebbleMats.push(m);
+      else clodMats.push(m);
+      pebbleCount++;
     }
+    emitThinBatch('detail:pebble', 'shoulderPebbles_batch', gravelMat, pebbleMats);
+    emitThinBatch('detail:soilClod', 'shoulderClods_batch', dirtMat, clodMats);
   }
 
   // 5. Road Puddles are constructed & animated by WaterSystem
@@ -543,20 +493,16 @@ export function buildTrackVisuals(
     albedoTex: assets.checkeredTex,
     roughness: 0.7,
     metallic: 0.02,
+    cloudShadow: cs,
   });
-  materials.push(checkMat);
   finishLine.material = checkMat;
 
   const gridMat = assets.createPBRMaterial('gridBoxMat', {
     color: new Color3(0.92, 0.85, 0.66),
     roughness: 0.72,
     metallic: 0.0,
+    cloudShadow: cs,
   });
-  materials.push(gridMat);
-  if (cloudShadow) {
-    new CloudShadowPlugin(checkMat, cloudShadow, 1.0);
-    new CloudShadowPlugin(gridMat, cloudShadow, 1.0);
-  }
   for (let g = 0; g < 4; g++) {
     const rowDist = track.wrapDistance(-4.5 - Math.floor(g / 2) * 3.8);
     const lat = (g % 2 === 0 ? -1 : 1) * 2.2;
@@ -574,7 +520,7 @@ export function buildTrackVisuals(
     box.material = gridMat;
   }
 
-  // Gantry Truss Structure
+  // Gantry Truss Structure using ProceduralGeometryLibrary prototypes
   const gantryWidth = startSample.width + 2.0;
   const gantryHeight = 4.7;
   const gantryNode = new TransformNode('startGantry', scene);
@@ -582,8 +528,10 @@ export function buildTrackVisuals(
   gantryNode.position.set(startSample.position.x, startSample.position.y, startSample.position.z);
   gantryNode.rotation.y = startYaw;
 
-  const steelMat = assets.createPBRMaterial('gantrySteel', {
-    color: new Color3(0.18, 0.21, 0.25),
+  const steelMat = assets.getMaterialPreset('metal', {
+    variant: 'gantrySteel',
+    quality,
+    tint: new Color3(0.18, 0.21, 0.25),
     roughness: 0.36,
     metallic: 0.78,
   });
@@ -593,38 +541,27 @@ export function buildTrackVisuals(
     metallic: 0.08,
     emissive: new Color3(0.14, 0.11, 0.04),
   });
-  materials.push(steelMat, bannerMat);
 
+  const pillarProto = assets.getGeometry('infra:gantryPillar', { quality, params: { height: gantryHeight } });
+  const footingProto = assets.getGeometry('infra:gantryFooting', { quality });
   for (const side of [-1, 1]) {
-    const pillar = MeshBuilder.CreateBox(
-      `gPillar_${side}`,
-      { width: 0.5, height: gantryHeight, depth: 0.5 },
-      scene,
-    );
-    pillar.parent = gantryNode;
+    const pillar = pillarProto.clone(`gPillar_${side}`, gantryNode, true)!;
+    pillar.isVisible = true;
     pillar.position.set(side * (gantryWidth * 0.5), gantryHeight * 0.5, 0);
     pillar.material = steelMat;
     meshes.push(pillar);
     if (shadowGenerator) shadowGenerator.addShadowCaster(pillar, false);
 
-    // Concrete footing pad
-    const foot = MeshBuilder.CreateBox(
-      `gFoot_${side}`,
-      { width: 0.85, height: 0.35, depth: 0.85 },
-      scene,
-    );
-    foot.parent = gantryNode;
+    const foot = footingProto.clone(`gFoot_${side}`, gantryNode, true)!;
+    foot.isVisible = true;
     foot.position.set(side * (gantryWidth * 0.5), 0.17, 0);
     foot.material = curbWhiteMat;
     meshes.push(foot);
   }
 
-  const headerBoard = MeshBuilder.CreateBox(
-    'gHeader',
-    { width: gantryWidth + 0.6, height: 1.25, depth: 0.45 },
-    scene,
-  );
-  headerBoard.parent = gantryNode;
+  const headerProto = assets.getGeometry('infra:gantryHeader', { quality, params: { width: gantryWidth + 0.6 } });
+  const headerBoard = headerProto.clone('gHeader', gantryNode, true)!;
+  headerBoard.isVisible = true;
   headerBoard.position.set(0, gantryHeight - 0.5, 0);
   headerBoard.material = steelMat;
   meshes.push(headerBoard);
@@ -644,7 +581,7 @@ export function buildTrackVisuals(
     bannerFace.material = bannerMat;
   }
 
-  // Starting Lights Housing & 4 Lights (facing -Z toward the starting grid)
+  // Starting Lights Housing & 4 Lights
   const lightPodBar = MeshBuilder.CreateBox(
     'lightPodBar',
     { width: 5.2, height: 0.55, depth: 0.34 },
@@ -656,11 +593,12 @@ export function buildTrackVisuals(
   meshes.push(lightPodBar);
 
   for (let l = 0; l < 4; l++) {
+    // Per-race mutable light materials are intentionally local to this track build
     const lightMat = new PBRMaterial(`startLightMat_${l}`, scene);
     lightMat.albedoColor = new Color3(0.15, 0.15, 0.15);
     lightMat.emissiveColor = new Color3(0.1, 0.1, 0.1);
     lightMat.roughness = 0.15;
-    materials.push(lightMat);
+    localMaterials.push(lightMat);
     startLights.push(lightMat);
 
     const bulb = MeshBuilder.CreateSphere(`startBulb_${l}`, { diameter: 0.38, segments: 12 }, scene);
@@ -670,25 +608,28 @@ export function buildTrackVisuals(
     meshes.push(bulb);
   }
 
-  // 7. Miniature RC Paddock: Marshal Stand, Benches & Equipment Boxes near Start Straight
-  const paddockMat = assets.createPBRMaterial('paddockMetal', {
-    color: new Color3(0.24, 0.27, 0.3),
+  // 7. Miniature RC Paddock: Marshal Stand, Benches & Equipment Boxes
+  const paddockMat = assets.getMaterialPreset('metal', {
+    variant: 'paddockMetal',
+    quality,
+    tint: new Color3(0.24, 0.27, 0.3),
     roughness: 0.45,
     metallic: 0.6,
+    cloudShadow: cs,
   });
   const sponsorMat = assets.createPBRMaterial('sponsorMat', {
     albedoTex: assets.sponsorTex,
     roughness: 0.48,
     metallic: 0.05,
+    cloudShadow: cs,
   });
   const chevronMat = assets.createPBRMaterial('chevronMat', {
     albedoTex: assets.chevronTex,
     roughness: 0.5,
     metallic: 0.05,
+    cloudShadow: cs,
   });
-  materials.push(paddockMat, sponsorMat, chevronMat);
 
-  // Track Marshal Driver Stand on left of start straight
   const standSample = track.sampleAtDistance(16);
   const standNode = new TransformNode('marshalStand', scene);
   standNode.parent = root;
@@ -727,7 +668,8 @@ export function buildTrackVisuals(
     }
   }
 
-  // Sponsor Boards along opening straight & key sections (grounded on steel posts, upright dual faces)
+  // Sponsor Boards using shared prototype
+  const sponsorBoardProto = assets.getGeometry('infra:sponsorBoard', { quality });
   for (const dist of [24, 185, 360, 645]) {
     const bs = track.sampleAtDistance(dist);
     const side = dist === 24 ? 1 : -1;
@@ -740,13 +682,12 @@ export function buildTrackVisuals(
     );
     bPos.rotation.y = Math.atan2(bs.tangent.x, bs.tangent.z) + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5);
 
-    const board = registerMesh(
-      MeshBuilder.CreateBox(`spBoard_${dist}`, { width: 4.8, height: 1.1, depth: 0.14 }, scene),
-      true,
-    );
-    board.parent = bPos;
+    const board = sponsorBoardProto.clone(`spBoard_${dist}`, bPos, true)!;
+    board.isVisible = true;
     board.position.y = 0.85;
     board.material = paddockMat;
+    meshes.push(board);
+    if (shadowGenerator) shadowGenerator.addShadowCaster(board, false);
 
     for (const faceDir of [-1, 1]) {
       const face = registerMesh(
@@ -768,7 +709,7 @@ export function buildTrackVisuals(
     }
   }
 
-  // Pit Equipment Tool Cases & Bench on right side of start grid (grounded cleanly on slope)
+  // Pit Equipment Bench
   const pitSample = track.sampleAtDistance(track.wrapDistance(-6));
   const pitLat = pitSample.width * 0.5 + 2.8;
   const pitX = pitSample.position.x + pitSample.flatRight.x * pitLat;
@@ -803,21 +744,22 @@ export function buildTrackVisuals(
   toolBox.rotation.y = pitYaw + 0.15;
   toolBox.material = curbRedMat;
 
-  // Directional Chevron Signs before Chicane, Big Jump, and Tight Hairpin
+  // Directional Chevron Signs using shared prototype
+  const chevSignProto = assets.getGeometry('infra:chevronSign', { quality });
   for (const dist of [135, 395, 560]) {
-    const cs = track.sampleAtDistance(dist);
-    const outerSide = cs.curvature >= 0 ? -1 : 1;
-    const sign = registerMesh(
-      MeshBuilder.CreateBox(`chevSign_${dist}`, { width: 2.2, height: 1.05, depth: 0.1 }, scene),
-      true,
-    );
+    const csSample = track.sampleAtDistance(dist);
+    const outerSide = csSample.curvature >= 0 ? -1 : 1;
+    const sign = chevSignProto.clone(`chevSign_${dist}`, root, true)!;
+    sign.isVisible = true;
     sign.position.set(
-      cs.position.x + cs.flatRight.x * (outerSide * (cs.width * 0.5 + 1.8)),
-      cs.position.y + 1.35,
-      cs.position.z + cs.flatRight.z * (outerSide * (cs.width * 0.5 + 1.8)),
+      csSample.position.x + csSample.flatRight.x * (outerSide * (csSample.width * 0.5 + 1.8)),
+      csSample.position.y + 1.35,
+      csSample.position.z + csSample.flatRight.z * (outerSide * (csSample.width * 0.5 + 1.8)),
     );
-    sign.rotation.y = Math.atan2(cs.tangent.x, cs.tangent.z);
+    sign.rotation.y = Math.atan2(csSample.tangent.x, csSample.tangent.z);
     sign.material = paddockMat;
+    meshes.push(sign);
+    if (shadowGenerator) shadowGenerator.addShadowCaster(sign, false);
 
     for (const faceDir of [-1, 1]) {
       const cFace = registerMesh(
@@ -833,64 +775,58 @@ export function buildTrackVisuals(
       MeshBuilder.CreateCylinder(`chevPost_${dist}`, { diameter: 0.12, height: 1.4, tessellation: 8 }, scene),
       false,
     );
-    post.position.set(sign.position.x, cs.position.y + 0.7, sign.position.z);
+    post.position.set(sign.position.x, csSample.position.y + 0.7, sign.position.z);
     post.material = paddockMat;
   }
 
-  // 8. Trackside Racing Flags & Checkpoint Markers
+  // 8. Trackside Racing Flags & Checkpoint Markers (poles batched via ThinInstances, fluttering pennants via shared proto)
   const flagMat = assets.createPBRMaterial('raceFlagMat', {
     color: new Color3(0.95, 0.46, 0.08),
     roughness: 0.62,
     metallic: 0.02,
+    cloudShadow: cs,
   });
-  const poleMat = assets.createPBRMaterial('flagPoleMat', {
-    color: new Color3(0.84, 0.86, 0.9),
+  const poleMat = assets.getMaterialPreset('metal', {
+    variant: 'flagPole',
+    quality,
+    tint: new Color3(0.84, 0.86, 0.9),
     roughness: 0.3,
     metallic: 0.8,
   });
-  materials.push(flagMat, poleMat);
 
+  const cpPoleMats: Matrix[] = [];
+  const pennantProto = assets.getGeometry('infra:flagPennant', { quality });
   track.checkpoints.forEach((cp, idx) => {
     if (idx === 0) return;
     const halfW = cp.width * 0.5;
     for (const side of [-1, 1]) {
-      const pole = registerMesh(
-        MeshBuilder.CreateCylinder(
-          `cpPole_${idx}_${side}`,
-          { diameter: 0.12, height: 3.1, tessellation: 8 },
-          scene,
-        ),
-        true,
-      );
-      pole.position.set(
-        cp.position.x + cp.flatRight.x * (side * (halfW + 0.95)),
-        cp.position.y + 1.5,
-        cp.position.z + cp.flatRight.z * (side * (halfW + 0.95)),
-      );
-      pole.material = poleMat;
+      const px = cp.position.x + cp.flatRight.x * (side * (halfW + 0.95));
+      const py = cp.position.y + 1.5;
+      const pz = cp.position.z + cp.flatRight.z * (side * (halfW + 0.95));
+      cpPoleMats.push(Matrix.Translation(px, py, pz));
 
-      const pennant = registerMesh(
-        MeshBuilder.CreateBox(`cpFlag_${idx}_${side}`, { width: 0.85, height: 0.52, depth: 0.04 }, scene),
-      );
+      const pennant = pennantProto.clone(`cpFlag_${idx}_${side}`, root, true)!;
+      pennant.isVisible = true;
       pennant.position.set(
-        pole.position.x - cp.flatRight.x * side * 0.45,
-        pole.position.y + 1.15,
-        pole.position.z - cp.flatRight.z * side * 0.45,
+        px - cp.flatRight.x * side * 0.45,
+        py + 1.15,
+        pz - cp.flatRight.z * side * 0.45,
       );
       pennant.rotation.y = Math.atan2(cp.tangent.x, cp.tangent.z);
       pennant.material = idx % 2 === 0 ? flagMat : curbRedMat;
+      meshes.push(pennant);
       flagMeshes.push(pennant);
     }
   });
+  emitThinBatch('infra:flagPole', 'cpPoles_batch', poleMat, cpPoleMats, true);
 
   return {
     root,
     startLights,
     flagMeshes,
     dispose: () => {
-      instances.forEach((i) => i.dispose());
       meshes.forEach((m) => m.dispose());
-      materials.forEach((m) => m.dispose());
+      localMaterials.forEach((m) => m.dispose());
       root.dispose();
     },
   };
