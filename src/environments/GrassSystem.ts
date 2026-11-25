@@ -97,25 +97,26 @@ export function generateGrassPlacements(
 
   const rand = createGrassRandom(opts.seed ?? 9421);
   const placements: GrassPlacement[] = [];
-  const maxAttempts = opts.targetCount * 5;
-  const minLatClearance = preset === 'school' ? 3.7 : 1.18;
+  const maxAttempts = opts.targetCount * 12;
+  const minLatClearance = preset === 'school' ? 1.25 : 1.18;
 
   for (let i = 0; i < maxAttempts && placements.length < opts.targetCount; i++) {
     let x: number;
     let z: number;
 
-    if (i < maxAttempts * 0.78) {
+    // 72% biased along track verges for dense roadside grass, 28% open meadows
+    if (i < maxAttempts * 0.72) {
       const s = track.sampleAtDistance(rand() * track.totalLength);
       if (s.isBridge) continue;
       const side = rand() < 0.5 ? -1 : 1;
-      const startOut = preset === 'school' ? 3.85 : 1.28;
-      const distOut = startOut + Math.pow(rand(), 1.45) * 21.5;
+      const startOut = preset === 'school' ? 1.3 : 1.22;
+      const distOut = startOut + Math.pow(rand(), 1.6) * 16.5;
       const lat = side * (s.width * 0.5 + distOut);
       x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 1.15;
       z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 1.15;
     } else {
-      x = -165 + rand() * 365;
-      z = -145 + rand() * 380;
+      x = -170 + rand() * 370;
+      z = -150 + rand() * 390;
     }
 
     const closest = track.findClosestSample(x, z);
@@ -125,51 +126,52 @@ export function generateGrassPlacements(
     if (closest.sample.isBridge || absLat <= halfW + minLatClearance) continue;
 
     const y = track.getSurroundingTerrainHeight(x, z, closest.sample, absLat, halfW);
-    if (preset === 'forest' && y < 0.48) continue;
+    // Exclude water bed (guarantees y >= 0.40)
+    if (preset === 'forest' && y < 0.52) continue;
 
     const warpX = x * 0.045 + grassFbm2D(x * 0.03, z * 0.03) * 1.6;
     const warpZ = z * 0.045 + grassFbm2D(x * 0.03 + 11.4, z * 0.03 + 7.2) * 1.6;
     const clusterFbm = grassFbm2D(warpX, warpZ);
 
-    if (preset === 'forest') {
-      const roadsideBoost = absLat < halfW + 5.5 ? 0.16 : 0.0;
-      if (clusterFbm + roadsideBoost < 0.38 && rand() > 0.2) continue;
-    }
+    const roadsideBoost = absLat < halfW + 6.5 ? 0.24 : 0.0;
+    if (clusterFbm + roadsideBoost < 0.34 && rand() > 0.28) continue;
 
-    const edgeFactor = Math.min(1, (absLat - (halfW + minLatClearance)) / 3.8);
-    const heightBase = preset === 'school' ? 0.46 + rand() * 0.22 : 0.65 + rand() * 0.72;
-    const scaleY = heightBase * (0.76 + edgeFactor * 0.34);
-    const scaleXZ = 0.78 + rand() * 0.54;
+    const edgeFactor = Math.min(1, (absLat - (halfW + minLatClearance)) / 4.2);
+    const heightBase = preset === 'school' ? 0.55 + rand() * 0.28 : 0.68 + rand() * 0.65;
+    const scaleY = heightBase * (0.82 + edgeFactor * 0.32);
+    const scaleXZ = 0.82 + rand() * 0.52;
 
     let variety: 0 | 1 | 2 = 0;
     if (preset === 'forest') {
       const speciesRoll = rand() * 0.55 + clusterFbm * 0.45;
-      if (speciesRoll > 0.68) {
-        variety = 1;
-      } else if (speciesRoll < 0.32 && absLat > halfW + 2.8) {
-        variety = 2;
+      if (speciesRoll > 0.66) {
+        variety = 1; // tall wild rye
+      } else if (speciesRoll < 0.34 && absLat > halfW + 2.2) {
+        variety = 2; // sedge / flowering
       }
-    } else if (rand() < 0.18) {
-      variety = 2;
+    } else {
+      variety = rand() < 0.28 ? 1 : rand() < 0.52 ? 2 : 0;
     }
 
     const tintRoll = rand();
-    let rTint = 0.84 + rand() * 0.18;
-    let gTint = 0.88 + rand() * 0.16;
-    let bTint = 0.78 + rand() * 0.16;
-    if (preset === 'forest' && tintRoll < 0.18) {
-      rTint = 1.08 + rand() * 0.14;
-      gTint = 0.94 + rand() * 0.1;
-      bTint = 0.66 + rand() * 0.1;
-    } else if (tintRoll < 0.46) {
-      rTint = 0.68 + rand() * 0.12;
-      gTint = 0.82 + rand() * 0.12;
-      bTint = 0.66 + rand() * 0.1;
+    let rTint = 0.94 + rand() * 0.16;
+    let gTint = 1.02 + rand() * 0.16;
+    let bTint = 0.90 + rand() * 0.14;
+    if (tintRoll < 0.22) {
+      // Golden sunlit tips
+      rTint = 1.12 + rand() * 0.14;
+      gTint = 1.08 + rand() * 0.12;
+      bTint = 0.82 + rand() * 0.10;
+    } else if (tintRoll < 0.48) {
+      // Deep shaded green
+      rTint = 0.84 + rand() * 0.12;
+      gTint = 0.98 + rand() * 0.12;
+      bTint = 0.80 + rand() * 0.10;
     }
 
     placements.push({
       x,
-      y: y - 0.03,
+      y: Math.max(0.42, y - 0.02),
       z,
       rotY: rand() * Math.PI * 2,
       scaleXZ,
@@ -214,18 +216,33 @@ void main() {
   vec3 wNorm = normalize((instWorld * vec4(normal, 0.0)).xyz);
 
   float hT = clamp(uv.y, 0.0, 1.0);
-  float bendWeight = pow(hT, 1.65);
+  float bendWeight = pow(hT, 1.75);
 
+  // Traveling multi-octave wind waves
   vec2 windXZ = uWindVec.xz;
-  float windStr = max(0.2, uWindVec.y);
-  float wave = sin(wPos.x * 0.16 + wPos.z * 0.14 - uTime * 2.1 + aGrassTint.w);
-  float micro = sin(uTime * 4.4 + wPos.x * 2.3 + wPos.z * 2.7 + aGrassTint.w * 2.0) * 0.28;
-  float swayAmt = (0.18 + wave * 0.16 + micro * 0.08) * windStr * bendWeight;
+  float windLen = length(windXZ);
+  vec2 windDir = windLen > 0.001 ? windXZ / windLen : vec2(0.7071, 0.7071);
+  float windStr = max(0.25, uWindVec.y);
 
-  wPos.x += windXZ.x * swayAmt;
-  wPos.z += windXZ.y * swayAmt;
-  wPos.y -= min(0.18, abs(swayAmt) * 0.25);
+  // Coherent wave rolling across track in wind direction
+  float projWave = dot(wPos.xz, windDir);
+  float waveFront = sin(projWave * 0.16 - uTime * 2.85 + aGrassTint.w);
+  float gustSurge = smoothstep(-0.35, 0.75, waveFront) * 0.68;
+  float swell = sin(wPos.x * 0.07 + wPos.z * 0.09 - uTime * 1.4) * 0.26;
+  
+  // High-frequency tip flutter & wind shivering
+  float tipFlutter = sin(uTime * 8.8 + wPos.x * 3.2 + wPos.z * 2.9) * 0.14;
 
+  float totalSway = (0.28 + gustSurge + swell + tipFlutter) * windStr * bendWeight;
+
+  // Displace along wind vector + slight perpendicular cross-flutter
+  vec2 windPerp = vec2(-windDir.y, windDir.x);
+  wPos.xz += windDir * totalSway;
+  wPos.xz += windPerp * (tipFlutter * 0.14 * windStr * bendWeight);
+  // Blades dip down when bent by wind
+  wPos.y -= min(0.24, totalSway * 0.28);
+
+  // Dynamic Car Reaction: Parting, Flattening, and Slipstream Wake
   vec3 rootWorld = vec3(world3.x, world3.y, world3.z);
   for (int i = 0; i < 4; i++) {
     vec4 car = uCarPos[i];
@@ -233,18 +250,26 @@ void main() {
       vec2 toBlade = rootWorld.xz - car.xz;
       float d2 = dot(toBlade, toBlade);
       float maxR2 = car.w;
-      if (d2 < maxR2 && abs(rootWorld.y - car.y) < 1.8) {
+      if (d2 < maxR2 && abs(rootWorld.y - car.y) < 2.2) {
         float dist = sqrt(max(d2, 0.0001));
-        float prox = 1.0 - smoothstep(0.35, sqrt(maxR2), dist);
+        float maxR = sqrt(maxR2);
+        float prox = 1.0 - smoothstep(0.20, maxR, dist);
         vec2 pushDir = toBlade / dist;
-        wPos.xz += pushDir * (prox * 0.48 * bendWeight);
-        wPos.y -= prox * 0.34 * bendWeight;
+        // Strong outward parting
+        wPos.xz += pushDir * (prox * 0.95 * bendWeight);
+        // Vertical flattening under wheels/chassis
+        wPos.y -= prox * 0.68 * bendWeight;
       }
     }
   }
 
+  // Tilt normals dynamically with displacement for natural specular glints
+  wNorm.xz += windDir * (totalSway * 0.35);
+  wNorm = normalize(wNorm);
+
   vWorldPos = wPos.xyz;
   vNormalW = wNorm;
+  // Combine rich vertex color gradient with instance variety tint
   vColor = color.rgb * aGrassTint.rgb;
   vHeightT = hT;
 
@@ -275,18 +300,36 @@ void main() {
   vec3 L = normalize(uSunDir);
   vec3 V = normalize(uCameraPos - vWorldPos);
 
-  float ndl = abs(dot(N, L)) * 0.65 + 0.35;
-  float backLight = pow(max(dot(-V, L), 0.0), 3.0) * vHeightT * 0.32;
-
+  // Cloud shadows
   float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
-  float localSunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
+  float localSunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.68);
 
-  vec3 skyFill = mix(vec3(0.30, 0.38, 0.32), vec3(0.24, 0.32, 0.36), csMask * 0.5);
-  vec3 sunCol = vec3(0.98, 0.92, 0.78) * uCloudShadow * localSunTrans;
+  // Ambient occlusion at blade roots (roots shaded by foliage canopy)
+  float ao = mix(0.42, 1.0, pow(vHeightT, 0.68));
 
-  vec3 lit = vColor * (skyFill + sunCol * (ndl * 0.88 + backLight));
-  lit *= mix(0.42, 1.02, vHeightT);
+  // Dual-sided diffuse lighting with half-Lambert wrap
+  float ndl = abs(dot(N, L)) * 0.62 + 0.38;
 
+  // Subsurface scattering: vibrant sun translucency glowing through blades when backlit
+  float backScatter = clamp(dot(-V, L), 0.0, 1.0);
+  float sssAmount = pow(backScatter, 2.8) * vHeightT * 0.68;
+  vec3 sssColor = vec3(0.58, 0.92, 0.22);
+  vec3 sss = sssColor * sssAmount * localSunTrans * uCloudShadow;
+
+  // Waxy cuticle anisotropic specular glint
+  vec3 H = normalize(L + V);
+  float specAngle = max(dot(N, H), 0.0);
+  float spec = pow(specAngle, 26.0) * 0.32 * vHeightT * localSunTrans * uCloudShadow;
+  vec3 specCol = vec3(0.92, 0.98, 0.82) * spec;
+
+  // Natural skylight fill and direct sunlight
+  vec3 skyFill = mix(vec3(0.32, 0.42, 0.35), vec3(0.24, 0.34, 0.38), csMask * 0.5);
+  vec3 sunCol = vec3(1.02, 0.96, 0.82) * uCloudShadow * localSunTrans;
+
+  // Total surface illumination
+  vec3 lit = vColor * ao * (skyFill + sunCol * (ndl * 0.92)) + sss + specCol;
+
+  // Distance atmospheric fog
   float dist = length(uCameraPos - vWorldPos);
   float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
   vec3 finalCol = mix(lit, uFogColor, fogFactor);
@@ -319,19 +362,19 @@ export class GrassSystem {
     this.root = new TransformNode('proceduralGrassRoot', scene);
 
     const baseTarget = isSoftwareGl
-      ? 680
+      ? 1400
       : quality === 'low'
-        ? 1800
+        ? 3800
         : quality === 'medium'
-          ? 3600
+          ? 7800
           : quality === 'ultra'
-            ? 9200
-            : 6200;
+            ? 16000
+            : 11500;
     const targetCount =
       preset === 'city'
         ? 0
         : preset === 'school'
-          ? Math.round(baseTarget * 0.45)
+          ? Math.round(baseTarget * 0.65)
           : baseTarget;
     const bladeSegments = isSoftwareGl ? 2 : 3;
 
@@ -474,7 +517,7 @@ export class GrassSystem {
     for (let i = 0; i < 4; i++) {
       if (i < carPositions.length) {
         const c = carPositions[i];
-        this.carVecs[i].set(c.x, c.y, c.z, 2.35 * 2.35);
+        this.carVecs[i].set(c.x, c.y, c.z, 3.2 * 3.2);
       } else {
         this.carVecs[i].set(0, -100, 0, 0);
       }

@@ -4,7 +4,7 @@ import {
   PBRMaterial,
   Scene,
 } from '@babylonjs/core';
-import { DirtShaderPlugin, type DirtSurfaceMode } from '../tracks/DirtShaderPlugin';
+import { DirtShaderPlugin, type GroundSurfaceMode as DirtSurfaceMode } from '../tracks/DirtShaderPlugin';
 import {
   CloudShadowPlugin,
   type CloudShadowUniformState,
@@ -80,6 +80,11 @@ export interface MaterialPresetOptions {
     flutterFreq: number;
   };
   pinned?: boolean;
+  tintSig?: string;
+  emissiveSig?: string;
+  dirtSig?: string | false;
+  hasCloudShadow?: boolean;
+  hasWind?: boolean;
 }
 
 interface PresetDefaults {

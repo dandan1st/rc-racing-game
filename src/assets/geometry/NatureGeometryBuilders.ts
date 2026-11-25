@@ -422,55 +422,162 @@ export function createGrassClusterGeometry(
 
   const isTall = variety === 1;
   const isSedge = variety === 2;
-  const bladeCount = isTall ? 7 : isSedge ? 6 : 9;
+  // Multi-layered radial blades: inner upright core, mid arched canopy, outer ground-skirt
+  const bladeCount = isTall ? 26 : isSedge ? 24 : 30;
   const rand = createSeededRandom(variety === 1 ? 3109 : variety === 2 ? 5207 : 1409);
   let vertOffset = 0;
 
   for (let b = 0; b < bladeCount; b++) {
-    const az = (b / bladeCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
-    const rad = b === 0 ? 0.02 : (isSedge ? 0.12 : 0.08) + rand() * 0.22;
-    const bx = Math.cos(az) * rad;
-    const bz = Math.sin(az) * rad;
-    const bladeH = isTall ? 0.56 + rand() * 0.34 : isSedge ? 0.32 + rand() * 0.22 : 0.34 + rand() * 0.26;
-    const baseWidth = isTall ? 0.048 + rand() * 0.026 : isSedge ? 0.1 + rand() * 0.04 : 0.068 + rand() * 0.035;
-    const lean = (isTall ? 0.18 : isSedge ? 0.26 : 0.14) + rand() * 0.15;
+    // 3 layered radial rings
+    const ring = b < bladeCount * 0.28 ? 0 : b < bladeCount * 0.72 ? 1 : 2;
+    const ringFraction = b / bladeCount;
+    const az = ringFraction * Math.PI * 2 + (rand() - 0.5) * 0.45;
+
+    // Radius from cluster center
+    const baseRad = ring === 0
+      ? 0.015 + rand() * 0.045
+      : ring === 1
+        ? 0.06 + rand() * 0.09
+        : 0.12 + rand() * 0.14;
+    const bx = Math.cos(az) * baseRad;
+    const bz = Math.sin(az) * baseRad;
+
+    // Height and width scaled by ring layer and variety
+    const heightMult = ring === 0 ? 1.08 : ring === 1 ? 0.92 : 0.75;
+    const bladeH = (isTall
+      ? 0.62 + rand() * 0.38
+      : isSedge
+        ? 0.38 + rand() * 0.26
+        : 0.42 + rand() * 0.32) * heightMult;
+
+    const baseWidth = (isTall
+      ? 0.042 + rand() * 0.02
+      : isSedge
+        ? 0.082 + rand() * 0.035
+        : 0.058 + rand() * 0.026);
+
+    // Outward lean and arch curvature
+    const lean = (ring === 0
+      ? 0.08 + rand() * 0.10
+      : ring === 1
+        ? 0.22 + rand() * 0.16
+        : 0.38 + rand() * 0.22) * (isTall ? 0.85 : 1.15);
+
     const dirX = Math.cos(az);
     const dirZ = Math.sin(az);
     const sideX = -dirZ;
     const sideZ = dirX;
-    const tone = 0.84 + rand() * 0.28;
+    const tone = 0.92 + rand() * 0.18;
+
+    // Colors: rich root green -> vibrant chlorophyll body -> sunlit tips
+    const r0 = isTall ? 0.19 : isSedge ? 0.16 : 0.18;
+    const g0 = isTall ? 0.35 : isSedge ? 0.32 : 0.38;
+    const b0 = isTall ? 0.12 : isSedge ? 0.11 : 0.13;
+
+    const r1 = isTall ? 0.36 : isSedge ? 0.28 : 0.34;
+    const g1 = isTall ? 0.64 : isSedge ? 0.62 : 0.68;
+    const b1 = isTall ? 0.18 : isSedge ? 0.16 : 0.20;
+
+    const r2 = isTall ? 0.74 : isSedge ? 0.58 : 0.56;
+    const g2 = isTall ? 0.72 : isSedge ? 0.80 : 0.82;
+    const b2 = isTall ? 0.26 : isSedge ? 0.24 : 0.24;
 
     for (let s = 0; s <= segments; s++) {
       const t = s / segments;
-      const widthCurve = isSedge ? Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.82) * 1.1 : 1 - t * 0.88;
-      const w = baseWidth * Math.max(0.08, widthCurve);
-      const curve = t * t * lean;
-      const cy = t * bladeH - curve * 0.24;
+      const isTip = s === segments;
+      const widthCurve = isTip
+        ? 0.0
+        : isSedge
+          ? Math.sin(Math.min(1, t * 1.12) * Math.PI * 0.85) * 1.05
+          : Math.max(0.08, 1.0 - Math.pow(t, 1.4) * 0.92);
+      const w = baseWidth * widthCurve;
+
+      // Graceful parabolic arc
+      const curve = Math.pow(t, 1.85) * lean;
+      const cy = t * bladeH - curve * 0.18;
       const cx = bx + dirX * curve;
       const cz = bz + dirZ * curve;
-      const rCol = (isTall ? 0.11 + t * 0.25 : 0.09 + t * 0.17) * tone;
-      const gCol = (isTall ? 0.16 + t * 0.26 : 0.15 + t * 0.24) * tone;
-      const bCol = (isTall ? 0.07 + t * 0.1 : 0.06 + t * 0.09) * tone;
-      const nx = dirX * 0.35;
-      const ny = 0.92;
-      const nz = dirZ * 0.35;
 
-      positions.push(cx - sideX * w * 0.5, cy, cz - sideZ * w * 0.5);
-      positions.push(cx + sideX * w * 0.5, cy, cz + sideZ * w * 0.5);
-      normals.push(nx, ny, nz, nx, ny, nz);
-      uvs.push(0, t, 1, t);
-      colors.push(rCol, gCol, bCol, 1, rCol, gCol, bCol, 1);
+      // Interpolated color with subtle noise tone
+      const tCol = Math.pow(t, 0.85);
+      const rCol = (tCol < 0.5 ? r0 + (r1 - r0) * (tCol * 2) : r1 + (r2 - r1) * ((tCol - 0.5) * 2)) * tone;
+      const gCol = (tCol < 0.5 ? g0 + (g1 - g0) * (tCol * 2) : g1 + (g2 - g1) * ((tCol - 0.5) * 2)) * tone;
+      const bCol = (tCol < 0.5 ? b0 + (b1 - b0) * (tCol * 2) : b1 + (b2 - b1) * ((tCol - 0.5) * 2)) * tone;
+
+      // 3D creased blade cross-section (Left, Spine ridge, Right)
+      const halfW = w * 0.5;
+      const creaseFwd = isTip ? 0 : w * 0.22;
+
+      // Left vertex
+      positions.push(
+        cx - sideX * halfW - dirX * (creaseFwd * 0.4),
+        cy,
+        cz - sideZ * halfW - dirZ * (creaseFwd * 0.4),
+      );
+      // Center spine vertex (creased forward/up)
+      positions.push(
+        cx + dirX * creaseFwd,
+        cy + (isTip ? 0 : 0.003),
+        cz + dirZ * creaseFwd,
+      );
+      // Right vertex
+      positions.push(
+        cx + sideX * halfW - dirX * (creaseFwd * 0.4),
+        cy,
+        cz + sideZ * halfW - dirZ * (creaseFwd * 0.4),
+      );
+
+      // Distinct 3D normals for spine and wings
+      // Left normal: outward to left and slightly up/forward
+      const lnx = -sideX * 0.65 + dirX * 0.35;
+      const lny = 0.68;
+      const lnz = -sideZ * 0.65 + dirZ * 0.35;
+      const lLen = Math.sqrt(lnx * lnx + lny * lny + lnz * lnz);
+      normals.push(lnx / lLen, lny / lLen, lnz / lLen);
+
+      // Spine normal: forward and up
+      const snx = dirX * 0.5;
+      const sny = 0.86;
+      const snz = dirZ * 0.5;
+      const sLen = Math.sqrt(snx * snx + sny * sny + snz * snz);
+      normals.push(snx / sLen, sny / sLen, snz / sLen);
+
+      // Right normal: outward to right and slightly up/forward
+      const rnx = sideX * 0.65 + dirX * 0.35;
+      const rny = 0.68;
+      const rnz = sideZ * 0.65 + dirZ * 0.35;
+      const rLen = Math.sqrt(rnx * rnx + rny * rny + rnz * rnz);
+      normals.push(rnx / rLen, rny / rLen, rnz / rLen);
+
+      // UVs: u from 0.0 (left) to 0.5 (spine) to 1.0 (right); v is t
+      uvs.push(0.0, t, 0.5, t, 1.0, t);
+
+      // Vertex colors
+      colors.push(
+        rCol * 0.95, gCol * 0.95, bCol * 0.95, 1,
+        rCol * 1.05, gCol * 1.05, bCol * 1.05, 1,
+        rCol * 0.95, gCol * 0.95, bCol * 0.95, 1,
+      );
     }
 
+    // Connect segments with 2 quads per segment (left wing and right wing)
     for (let s = 0; s < segments; s++) {
-      const i0 = vertOffset + s * 2;
-      const i1 = i0 + 1;
-      const i2 = i0 + 2;
-      const i3 = i2 + 1;
-      indices.push(i0, i1, i2);
-      indices.push(i1, i3, i2);
+      const i0 = vertOffset + s * 3;
+      const i1 = i0 + 1; // spine
+      const i2 = i0 + 2; // right
+      const i3 = i0 + 3; // next left
+      const i4 = i0 + 4; // next spine
+      const i5 = i0 + 5; // next right
+
+      // Left facet (i0, i1, i4) and (i0, i4, i3)
+      indices.push(i0, i1, i4);
+      indices.push(i0, i4, i3);
+
+      // Right facet (i1, i2, i5) and (i1, i5, i4)
+      indices.push(i1, i2, i5);
+      indices.push(i1, i5, i4);
     }
-    vertOffset += (segments + 1) * 2;
+    vertOffset += (segments + 1) * 3;
   }
 
   const mesh = new Mesh(name, scene);

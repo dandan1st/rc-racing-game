@@ -94,33 +94,33 @@ export class EnvironmentManager {
 
     if (useShadows) {
       if (quality === 'ultra') {
-        const csm = new CascadedShadowGenerator(2048, sunLight);
-        csm.numCascades = 3;
+        const csm = new CascadedShadowGenerator(4096, sunLight);
+        csm.numCascades = 4;
         csm.stabilizeCascades = true;
         csm.lambda = 0.65;
-        csm.cascadeBlendPercentage = 0.12;
+        csm.cascadeBlendPercentage = 0.15;
         csm.autoCalcDepthBounds = true;
         csm.usePercentageCloserFiltering = true;
-        csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
-        csm.bias = 0.0007;
-        sunLight.shadowMaxZ = 220;
+        csm.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+        csm.bias = 0.0005;
+        sunLight.shadowMaxZ = 240;
         shadowGenerator = csm;
         isCascaded = true;
       } else if (quality === 'high') {
+        shadowGenerator = new ShadowGenerator(4096, sunLight);
+        shadowGenerator.usePercentageCloserFiltering = true;
+        shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+        shadowGenerator.bias = 0.0006;
+        sunLight.shadowOrthoScale = 0.15;
+        sunLight.shadowMinZ = 15;
+        sunLight.shadowMaxZ = 280;
+      } else {
         shadowGenerator = new ShadowGenerator(2048, sunLight);
         shadowGenerator.usePercentageCloserFiltering = true;
         shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
-        shadowGenerator.bias = 0.0007;
-        sunLight.shadowOrthoScale = 0.16;
-        sunLight.shadowMinZ = 20;
-        sunLight.shadowMaxZ = 260;
-      } else {
-        shadowGenerator = new ShadowGenerator(1024, sunLight);
-        shadowGenerator.usePercentageCloserFiltering = true;
-        shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_LOW;
-        shadowGenerator.bias = 0.0009;
-        sunLight.shadowMinZ = 28;
-        sunLight.shadowMaxZ = 280;
+        shadowGenerator.bias = 0.0008;
+        sunLight.shadowMinZ = 25;
+        sunLight.shadowMaxZ = 300;
       }
     }
 

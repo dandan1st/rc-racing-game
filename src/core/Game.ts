@@ -1,4 +1,5 @@
 import { Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
+import '@babylonjs/loaders/glTF';
 import { AssetManager } from './AssetManager';
 import { FOREST_RUSH_TRACK } from '../levels/forestRush';
 import { METRO_MINI_PRIX_TRACK } from '../levels/cityStreet';

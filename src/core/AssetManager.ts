@@ -7,8 +7,10 @@ import {
   RawCubeTexture,
   RawTexture,
   Scene,
+  SceneLoader,
   Vector3,
 } from '@babylonjs/core';
+import '@babylonjs/loaders/glTF';
 import type { SkyAtmospherePreset } from '../environments/ProceduralSky';
 import {
   createDefaultCloudShadowState,
@@ -336,6 +338,10 @@ export class AssetManager {
       registry: this.registry.getStats(),
       effects: this.effectsLibrary.getStats(),
     };
+  }
+
+  public async loadBlenderModel(rootUrl: string, sceneFilename: string) {
+    return SceneLoader.ImportMeshAsync('', rootUrl, sceneFilename, this.scene);
   }
 
   public dispose(): void {

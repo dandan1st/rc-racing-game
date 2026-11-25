@@ -158,8 +158,8 @@ export function createParametricBodyShell(
   name: string,
   stations: BodyStation[],
   scene: Scene,
-  subdivPerSegment = 3,
-  ringPts = 37,
+  subdivPerSegment = 6,
+  ringPts = 65,
 ): Mesh {
   // 1. Subdivide stations with Catmull-Rom spline for silky aerodynamic contours
   const dense: BodyStation[] = [];

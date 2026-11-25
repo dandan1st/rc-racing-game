@@ -95,13 +95,13 @@ export function createRCVehicleRig(
   const bodyShellMat = new PBRMaterial(`bodyShell_${id}`, scene);
   bodyShellMat.albedoTexture = bodyLiveryTex;
   bodyShellMat.bumpTexture = bodyBumpTex;
-  bodyShellMat.bumpTexture.level = 0.75;
-  bodyShellMat.albedoColor = Color3.White();
-  bodyShellMat.metallic = 0.34;
-  bodyShellMat.roughness = 0.18;
+  bodyShellMat.bumpTexture.level = 0.82;
+  bodyShellMat.albedoColor = new Color3(0.06, 0.06, 0.09);
+  bodyShellMat.metallic = 0.38;
+  bodyShellMat.roughness = 0.16;
   bodyShellMat.clearCoat.isEnabled = true;
   bodyShellMat.clearCoat.intensity = 1.0;
-  bodyShellMat.clearCoat.roughness = 0.04;
+  bodyShellMat.clearCoat.roughness = 0.03;
   mats.push(bodyShellMat);
 
   // Solid Glossy Accent Paint (Endplates, Mirrors, Roll accents)

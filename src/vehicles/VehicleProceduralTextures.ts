@@ -52,20 +52,40 @@ export class VehicleProceduralTextures {
     const albedoBuf = new Uint8Array(size * size * 4);
     const height = new Float32Array(size * size);
 
+    const hash = (nx: number, ny: number) => {
+      return fract(Math.sin(nx * 12.9898 + ny * 78.233) * 43758.5453);
+    };
+
+    const noise = (u: number, v: number) => {
+      const x = u * 32;
+      const y = v * 32;
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy);
+      const b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1);
+      const d = hash(ix + 1, iy + 1);
+      return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+    };
+
     for (let y = 0; y < size; y++) {
       const v = y / size;
       for (let x = 0; x < size; x++) {
         const u = x / size;
-        // Micro molded rubber grain + subtle circumferential carcass ribs
-        const n1 = fract(Math.sin(x * 12.9898 + y * 78.233) * 43758.5453);
-        const n2 = fract(Math.sin((x * 0.5) * 39.346 + (y * 0.5) * 11.135) * 24634.6345);
-        const rib = Math.sin(u * Math.PI * 16) * 0.5 + 0.5;
-        const microSipe = Math.sin(v * Math.PI * 36) * 0.5 + 0.5;
+        const n1 = noise(u, v);
+        const n2 = noise(u * 3.5, v * 3.5);
+        const macroGrain = noise(u * 8.0, v * 8.0);
+        const rib = Math.sin(u * Math.PI * 24) * 0.5 + 0.5;
+        const microSipe = Math.sin(v * Math.PI * 64) * 0.5 + 0.5;
 
-        const h = Math.min(1, Math.max(0, 0.42 + n1 * 0.2 + n2 * 0.14 + rib * 0.14 + microSipe * 0.1));
+        const h = Math.min(1, Math.max(0, 0.38 + n1 * 0.24 + n2 * 0.16 + macroGrain * 0.12 + rib * 0.12 + microSipe * 0.08));
         height[y * size + x] = h;
 
-        const base = 28 + h * 18 + n1 * 5;
+        const base = 22 + h * 24 + macroGrain * 8 + n1 * 6;
         const idx = (y * size + x) * 4;
         albedoBuf[idx] = clampByte(base);
         albedoBuf[idx + 1] = clampByte(base + 1);
@@ -87,7 +107,7 @@ export class VehicleProceduralTextures {
     albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
 
     const normalBuf = new Uint8Array(size * size * 4);
-    const strength = 3.4;
+    const strength = 4.2;
     for (let y = 0; y < size; y++) {
       const ym = (y - 1 + size) % size;
       const yp = (y + 1) % size;

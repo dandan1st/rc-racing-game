@@ -58,11 +58,12 @@ export class CityEnvironmentManager {
     const useShadows = !isSoftwareGl && quality !== 'low';
     let shadowGenerator: ShadowGenerator | null = null;
     if (useShadows) {
-      shadowGenerator = new ShadowGenerator(2048, sunLight);
+      const res = quality === 'ultra' || quality === 'high' ? 4096 : 2048;
+      shadowGenerator = new ShadowGenerator(res, sunLight);
       shadowGenerator.usePercentageCloserFiltering = true;
-      shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
-      shadowGenerator.bias = 0.0007;
-      sunLight.shadowMaxZ = 240;
+      shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+      shadowGenerator.bias = 0.0006;
+      sunLight.shadowMaxZ = 260;
     }
 
     const imgCfg = scene.imageProcessingConfiguration;

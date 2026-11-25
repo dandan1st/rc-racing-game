@@ -294,8 +294,8 @@ export class AssetRegistry {
       throw new Error(`No model importer hook registered for model "${fullDesc.id}"`);
     }
     this.cacheMisses++;
-    const resource = (await hook(fullDesc as AssetDescriptor<unknown>)) as T;
-    this.registerExisting(fullDesc, resource, undefined, 1);
+    const resource = (await hook(fullDesc as AssetDescriptor<any>)) as T;
+    this.registerExisting(fullDesc as AssetDescriptor<any>, resource, undefined, 1);
     return { key, resource, cacheHit: false };
   }
 

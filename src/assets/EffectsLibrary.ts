@@ -460,10 +460,11 @@ export class EffectsLibrary {
     if (cfg.maxInitialRotation !== undefined) ps.maxInitialRotation = cfg.maxInitialRotation;
 
     ps.gravity = new Vector3(...cfg.gravity);
-    if (cfg.direction1) ps.direction1 = new Vector3(...cfg.direction1);
-    if (cfg.direction2) ps.direction2 = new Vector3(...cfg.direction2);
-    if (cfg.minEmitBox) ps.minEmitBox = new Vector3(...cfg.minEmitBox);
-    if (cfg.maxEmitBox) ps.maxEmitBox = new Vector3(...cfg.maxEmitBox);
+    const pSys = ps as ParticleSystem;
+    if (cfg.direction1) pSys.direction1 = new Vector3(...cfg.direction1);
+    if (cfg.direction2) pSys.direction2 = new Vector3(...cfg.direction2);
+    if (cfg.minEmitBox) pSys.minEmitBox = new Vector3(...cfg.minEmitBox);
+    if (cfg.maxEmitBox) pSys.maxEmitBox = new Vector3(...cfg.maxEmitBox);
     ps.minEmitPower = cfg.minEmitPower;
     ps.maxEmitPower = cfg.maxEmitPower;
     ps.emitRate = cfg.defaultEmitRate > 0 ? Math.round(cfg.defaultEmitRate * qScale) : 0;
