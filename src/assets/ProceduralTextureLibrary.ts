@@ -526,25 +526,26 @@ export function generateSurfaceTextureMaps(
       }
     }
   } else if (kind === 'wood') {
-    normalStrength = 4.2;
+    normalStrength = 4.6;
     const planks = 10;
     for (let y = 0; y < size; y++) {
       const v = y / size;
       const plankIdx = Math.floor(v * planks);
       const localV = fract(v * planks);
-      const seam = localV < 0.042 || localV > 0.958;
-      const seamChamfer = smoothstep(0.042, 0.11, localV) * smoothstep(0.042, 0.11, 1 - localV);
-      const plankTone = 0.82 + hash2Periodic(plankIdx, 3, 32, 55 + seedOffset) * 0.34;
+      const seam = localV < 0.04 || localV > 0.96;
+      const seamChamfer = smoothstep(0.04, 0.12, localV) * smoothstep(0.04, 0.12, 1 - localV);
+      const plankTone = 0.72 + hash2Periodic(plankIdx, 3, 32, 55 + seedOffset) * 0.52;
       const buttOffset = (plankIdx % 2) * 0.5 + hash2Periodic(plankIdx, 9, 32, 81 + seedOffset) * 0.18;
 
       for (let x = 0; x < size; x++) {
         const u = x / size;
         const pIdx = y * size + x;
         const buttDist = Math.abs(fract(u + buttOffset) - 0.5);
-        const buttSeam = buttDist < 0.008;
+        const buttSeam = buttDist < 0.007;
 
         const warp = fbmPeriodic(u * 0.4 + plankIdx * 0.17, v * 3.0, 12, 3, 41 + seedOffset);
-        const rings = 0.5 + 0.5 * Math.sin((localV * 9.0 + warp * 4.8 + Math.sin(u * Math.PI * 2) * 0.7) * Math.PI);
+        const rings = 0.5 + 0.5 * Math.sin((localV * 11.0 + warp * 5.2 + Math.sin(u * Math.PI * 3) * 0.8) * Math.PI);
+        const transverseGrain = Math.sin(u * Math.PI * 16.0 + warp * 2.5) * 0.5 + 0.5;
         const rayFiber = valueNoisePeriodic(u * 0.25, v * 8.0, 64, 127 + seedOffset);
 
         const knotU = fract(0.28 + plankIdx * 0.37);
@@ -553,41 +554,33 @@ export function generateSurfaceTextureMaps(
         const knotDist = Math.hypot(du * 7.5, dv * 2.6);
         const knot = Math.exp(-knotDist * knotDist * 2.4);
 
-        const boltU = fract(u + buttOffset - 0.045);
-        const boltU2 = fract(u + buttOffset + 0.045);
-        const b1 = Math.hypot(Math.min(boltU, 1 - boltU) * 18, (localV - 0.26) * 2.8);
-        const b2 = Math.hypot(Math.min(boltU2, 1 - boltU2) * 18, (localV - 0.74) * 2.8);
-        const isBolt = !seam && !buttSeam && (b1 < 0.32 || b2 < 0.32);
-
         const isGap = seam || buttSeam;
-        const h = isGap
-          ? 0.06
-          : isBolt
-            ? 0.94
-            : clamp01(0.42 + rings * 0.34 + rayFiber * 0.16 + seamChamfer * 0.1 - knot * 0.2);
-        height[pIdx] = h;
-        aoBuf[pIdx] = isGap ? 0.36 : clamp01(0.56 + seamChamfer * 0.24 + h * 0.2);
-        roughBuf[pIdx] = isBolt ? 0.36 : isGap ? 0.94 : clamp01(0.64 + (1 - rings) * 0.24 + knot * 0.08);
-        metalBuf[pIdx] = isBolt ? 0.82 : 0.0;
+        const boltU = Math.abs(fract(u * 2.0) - 0.5) < 0.08;
+        const boltV = localV < 0.08 || localV > 0.92;
+        const isBolt = boltU && boltV && !isGap;
 
-        let r = (108 + rings * 38 + rayFiber * 16) * plankTone;
-        let g = (76 + rings * 27 + rayFiber * 11) * plankTone;
-        let b = (49 + rings * 18 + rayFiber * 8) * plankTone;
-        r *= 1 - knot * 0.48;
-        g *= 1 - knot * 0.52;
-        b *= 1 - knot * 0.54;
-        const gapDim = 0.78 + 0.22 * seamChamfer;
+        const h = isGap
+          ? 0.02
+          : clamp01(0.32 + rings * 0.45 + transverseGrain * 0.2 + rayFiber * 0.14 + seamChamfer * 0.18 - knot * 0.25 + (isBolt ? 0.08 : 0));
+        height[pIdx] = h;
+        aoBuf[pIdx] = isGap ? 0.24 : clamp01(0.52 + seamChamfer * 0.32 + h * 0.22);
+        roughBuf[pIdx] = isGap ? 0.94 : (isBolt ? 0.35 : clamp01(0.6 + (1 - rings) * 0.26 + knot * 0.1));
+        metalBuf[pIdx] = isBolt ? 220 : 0.0;
+
+        let r = (98 + rings * 44 + transverseGrain * 28 + rayFiber * 14) * plankTone;
+        let g = (66 + rings * 30 + transverseGrain * 18 + rayFiber * 10) * plankTone;
+        let b = (38 + rings * 18 + transverseGrain * 12 + rayFiber * 7) * plankTone;
+        r *= 1 - knot * 0.55;
+        g *= 1 - knot * 0.6;
+        b *= 1 - knot * 0.64;
+        const gapDim = 0.52 + 0.48 * seamChamfer;
         r *= gapDim;
         g *= gapDim;
         b *= gapDim;
         if (isGap) {
-          r *= 0.26;
-          g *= 0.25;
-          b *= 0.24;
-        } else if (isBolt) {
-          r = 124;
-          g = 128;
-          b = 132;
+          r *= 0.12;
+          g *= 0.11;
+          b *= 0.1;
         }
         const idx = pIdx * 4;
         albedo[idx] = clampByte(r);
@@ -1545,18 +1538,33 @@ export function createGraphicAndParticleTextures(scene: Scene): {
   leafPTex.hasAlpha = true;
   leafPTex.update();
 
-  const watPTex = new DynamicTexture('particleWater', 64, scene, true);
+  const watPTex = new DynamicTexture('particleWater', 256, scene, true);
   const wPCtx = watPTex.getContext() as unknown as CanvasRenderingContext2D;
-  wPCtx.clearRect(0, 0, 64, 64);
-  const wg = wPCtx.createRadialGradient(28, 24, 2, 32, 32, 28);
-  wg.addColorStop(0, 'rgba(255,255,255,0.95)');
-  wg.addColorStop(0.38, 'rgba(232,248,255,0.72)');
-  wg.addColorStop(0.78, 'rgba(200,234,250,0.22)');
-  wg.addColorStop(1, 'rgba(200,234,250,0)');
-  wPCtx.fillStyle = wg;
-  wPCtx.beginPath();
-  wPCtx.ellipse(32, 32, 22, 28, -0.25, 0, Math.PI * 2);
-  wPCtx.fill();
+  wPCtx.clearRect(0, 0, 256, 256);
+  for (let cell = 0; cell < 16; cell++) {
+    const col = cell % 4;
+    const row = Math.floor(cell / 4);
+    const ox = col * 64;
+    const oy = row * 64;
+    wPCtx.save();
+    wPCtx.beginPath();
+    wPCtx.rect(ox, oy, 64, 64);
+    wPCtx.clip();
+    for (let k = 0; k < 8; k++) {
+      const h1 = Math.sin(cell * 19.3 + k * 8.47) * 0.5 + 0.5;
+      const h2 = Math.cos(cell * 13.1 + k * 4.21) * 0.5 + 0.5;
+      const dx = ox + 32 + (h1 - 0.5) * 44;
+      const dy = oy + 32 + (h2 - 0.5) * 44;
+      const dr = 2 + h1 * 5;
+      wPCtx.fillStyle = `rgba(230, 246, 255, ${0.4 + h2 * 0.5})`;
+      wPCtx.beginPath();
+      wPCtx.ellipse(dx, dy, dr, dr * (1.2 + h1 * 1.5), h1 * Math.PI, 0, Math.PI * 2);
+      wPCtx.fill();
+    }
+    wPCtx.restore();
+  }
+  watPTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  watPTex.wrapV = Texture.CLAMP_ADDRESSMODE;
   watPTex.hasAlpha = true;
   watPTex.update();
 

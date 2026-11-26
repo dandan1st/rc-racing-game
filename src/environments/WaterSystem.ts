@@ -319,15 +319,15 @@ void main() {
     float ringEnv = exp(-abs(sDist - ringFront) * 1.65) * exp(-splashAge * 1.25) * uSplashInfo.w;
     float ringWave = cos((sDist - ringFront) * 18.0) * ringEnv;
     vec2 sDir = sDist > 0.001 ? toSplash / sDist : vec2(1.0, 0.0);
-    nx += sDir.x * ringWave * 0.38;
-    nz += sDir.y * ringWave * 0.38;
+    nx += sDir.x * ringWave * 0.11;
+    nz += sDir.y * ringWave * 0.11;
   }
 
   vec3 N = normalize(vec3(-nx, 1.0, -nz));
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  float fresnel = clamp(0.16 + pow(1.0 - max(dot(N, V), 0.0), 3.4) * 0.8, 0.0, 0.96);
+  float fresnel = clamp(0.03 + 0.92 * pow(1.0 - max(dot(N, V), 0.0), 5.0), 0.0, 0.98);
   vec3 reflDir = reflect(-V, N);
   vec3 skyReflect = mix(vec3(0.64, 0.78, 0.88), vec3(0.18, 0.46, 0.84), smoothstep(0.0, 0.72, clamp(reflDir.y, 0.0, 1.0)));
   if (reflDir.y > 0.05) {
@@ -340,7 +340,7 @@ void main() {
   float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
   float sunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
 
-  vec3 muddyWater = vec3(0.10, 0.15, 0.13) * mix(0.68, 1.0, sunTrans);
+  vec3 muddyWater = vec3(0.045, 0.06, 0.05) * mix(0.68, 1.0, sunTrans);
   vec3 waterCol = mix(muddyWater, skyReflect, fresnel);
 
   vec3 H = normalize(L + V);
@@ -355,7 +355,7 @@ void main() {
   col = mix(col, uFogColor, fogFactor);
   col = acesPuddleToneMap(col);
 
-  float alpha = max(wetRimAlpha, waterMask * 0.94);
+  float alpha = max(wetRimAlpha, waterMask * 0.72);
   gl_FragColor = vec4(col, alpha);
 }
 `;

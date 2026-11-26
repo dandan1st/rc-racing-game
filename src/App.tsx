@@ -81,8 +81,10 @@ export default function App() {
     if (!canvas) return;
 
     document.body.dataset.state = 'title';
+    let isMounted = true;
+    let activeGame: Game | null = null;
 
-    const game = new Game(canvas, settings, {
+    Game.create(canvas, settings, {
       onScreenChange: (next) => setScreenState(next),
       onHUDUpdate: (nextHud) => setHud(nextHud),
       onCameraModeChange: (mode) =>
@@ -91,27 +93,37 @@ export default function App() {
           cameraMode: mode,
         })),
       onWebGLContextLost: (lost) => setContextLost(lost),
+    }).then((game) => {
+      if (!isMounted) {
+        game.dispose();
+        return;
+      }
+      activeGame = game;
+      gameRef.current = game;
+      canvasRef.current = game.getRenderingCanvas();
+      setMinimapPath(game.track.getMinimapPath(96));
+      setTrackBounds(game.track.bounds);
+
+      // Support ?track=forest|city|school and ?autostart=1 for deep-linked circuit launches
+      const params = new URLSearchParams(window.location.search);
+      const reqTrack = params.get('track');
+      if (reqTrack === 'city' || reqTrack === 'school' || reqTrack === 'forest') {
+        if (reqTrack !== 'forest') {
+          game.setEnvironment(reqTrack);
+          setSelectedEnvironment(reqTrack);
+        }
+      }
+
+      if (params.get('autostart') === '1') {
+        game.startRace();
+      }
     });
 
-    // Support ?track=forest|city|school and ?autostart=1 for deep-linked circuit launches
-    const params = new URLSearchParams(window.location.search);
-    const reqTrack = params.get('track');
-    if (reqTrack === 'city' || reqTrack === 'school' || reqTrack === 'forest') {
-      if (reqTrack !== 'forest') {
-        game.setEnvironment(reqTrack);
-        setSelectedEnvironment(reqTrack);
-      }
-    }
-    gameRef.current = game;
-    setMinimapPath(game.track.getMinimapPath(96));
-    setTrackBounds(game.track.bounds);
-
-    if (params.get('autostart') === '1') {
-      game.startRace();
-    }
-
     return () => {
-      game.dispose();
+      isMounted = false;
+      if (activeGame) {
+        activeGame.dispose();
+      }
       gameRef.current = null;
     };
     // Mount WebGL canvas once

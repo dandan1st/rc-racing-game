@@ -24,6 +24,10 @@ export interface BuiltTrackVisuals {
   dispose: () => void;
 }
 
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
 function buildSurfaceRibbon(
   name: string,
   samples: TrackSample[],
@@ -36,20 +40,32 @@ function buildSurfaceRibbon(
   yOffset = 0.04,
   vScale = 0.28,
   isShoulder = false,
+  overlapStart = 4,
+  overlapEnd = 4,
 ): Mesh {
   const positions: number[] = [];
   const indices: number[] = [];
   const uvs: number[] = [];
   const uvs2: number[] = [];
 
-  const count = endIdx - startIdx + 1;
+  const actualStart = startIdx - overlapStart;
+  const actualEnd = endIdx + overlapEnd;
+  const count = actualEnd - actualStart + 1;
   const cols = 13;
 
   for (let row = 0; row < count; row++) {
-    const sIdx = closedWrap && row === count - 1 ? 0 : startIdx + row;
-    const s = samples[sIdx % samples.length];
+    const rawIdx = actualStart + row;
+    const sIdx = closedWrap ? ((rawIdx % samples.length) + samples.length) % samples.length : Math.max(0, Math.min(samples.length - 1, rawIdx));
+    const s = samples[sIdx];
     const halfW = s.width * 0.5 * widthScale;
     const vCoord = s.distance * vScale;
+
+    let weight = 1.0;
+    if (overlapStart > 0 && rawIdx < startIdx) {
+      weight = clamp01((rawIdx - actualStart) / overlapStart);
+    } else if (overlapEnd > 0 && rawIdx > endIdx) {
+      weight = clamp01((actualEnd - rawIdx) / overlapEnd);
+    }
 
     for (let c = 0; c < cols; c++) {
       const uNorm = c / (cols - 1);
@@ -60,18 +76,22 @@ function buildSurfaceRibbon(
         : 1.0;
       const lat = latFactor * halfW * edgeNoise;
       const crown = s.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLat, 2.2)) * 0.06;
+      
+      const isGravel = mat.name.includes('gravel') || s.surface === 'gravel';
+      const gravelDisp = isGravel ? Math.sin(s.distance * 14.1 + latFactor * 21.3) * 0.015 : 0;
+
       const shoulderApronDrop =
         isShoulder && !s.isBridge && absLat > 0.76
           ? -Math.pow((absLat - 0.76) / 0.24, 1.5) * 0.085
           : 0;
 
-      const px = s.position.x + s.right.x * lat + s.up.x * (yOffset + crown + shoulderApronDrop);
-      const py = s.position.y + s.right.y * lat + s.up.y * (yOffset + crown + shoulderApronDrop);
-      const pz = s.position.z + s.right.z * lat + s.up.z * (yOffset + crown + shoulderApronDrop);
+      const px = s.position.x + s.right.x * lat + s.up.x * (yOffset + crown + shoulderApronDrop + gravelDisp);
+      const py = s.position.y + s.right.y * lat + s.up.y * (yOffset + crown + shoulderApronDrop + gravelDisp);
+      const pz = s.position.z + s.right.z * lat + s.up.z * (yOffset + crown + shoulderApronDrop + gravelDisp);
 
       positions.push(px, py, pz);
       uvs.push(lat * 0.26, vCoord);
-      uvs2.push(uNorm, vCoord);
+      uvs2.push(uNorm, weight);
     }
   }
 
@@ -97,6 +117,7 @@ function buildSurfaceRibbon(
   vd.uvs = uvs;
   vd.uvs2 = uvs2;
   vd.applyToMesh(mesh);
+  mat.needDepthPrePass = true;
   mesh.material = mat;
   mesh.receiveShadows = true;
   return mesh;
@@ -265,6 +286,9 @@ export function buildTrackVisuals(
         1.0,
         0.045,
         0.26,
+        false,
+        4,
+        4,
       );
       registerMesh(ribbon);
       if (prevSurf === 'wood') {
@@ -302,6 +326,8 @@ export function buildTrackVisuals(
   const bRailMats: Matrix[] = [];
   const bCrossMats: Matrix[] = [];
   const bDeckMats: Matrix[] = [];
+  const bCurbMats: Matrix[] = [];
+  const bSlatMats: Matrix[] = [];
 
   for (let i = 0; i < samples.length; i += 2) {
     const s = samples[i];
@@ -333,6 +359,19 @@ export function buildTrackVisuals(
       }
 
       bRailMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(rx, ry + 0.68, rz)));
+
+      // Raised timber wheel-curbs along bridge sides
+      bCurbMats.push(
+        Matrix.Compose(
+          new Vector3(0.18, 0.22, 1.05),
+          qYaw,
+          new Vector3(
+            s.position.x + s.right.x * (side * (halfW - 0.22)),
+            s.position.y + 0.11,
+            s.position.z + s.right.z * (side * (halfW - 0.22)),
+          ),
+        ),
+      );
     }
 
     if (i % 4 === 0) {
@@ -352,6 +391,17 @@ export function buildTrackVisuals(
         new Vector3(s.position.x, s.position.y - 0.2, s.position.z),
       ),
     );
+
+    // Staggered 3D cross-plank slats on top of bridge deck
+    if (i % 2 === 0) {
+      bSlatMats.push(
+        Matrix.Compose(
+          new Vector3(s.width - 0.1, 0.04, 0.32),
+          qYaw,
+          new Vector3(s.position.x, s.position.y + 0.02, s.position.z),
+        ),
+      );
+    }
   }
 
   const bPosts = emitThinBatch('struct:bridgePost', 'bridgePosts_batch', timberDarkMat, bPostMats, true);
@@ -359,7 +409,9 @@ export function buildTrackVisuals(
   const bRails = emitThinBatch('struct:bridgeRail', 'bridgeRails_batch', rampTrimMat, bRailMats, true);
   const bBraces = emitThinBatch('struct:bridgeCrossBrace', 'bridgeBraces_batch', timberDarkMat, bCrossMats, false);
   const bDecks = emitThinBatch('struct:bridgeDeck', 'bridgeDecks_batch', timberDarkMat, bDeckMats, true);
-  for (const bm of [bPosts, bPilings, bRails, bBraces, bDecks]) {
+  const bCurbs = emitThinBatch('struct:bridgeRail', 'bridgeCurbs_batch', timberDarkMat, bCurbMats, true);
+  const bSlats = emitThinBatch('struct:bridgeCrossBrace', 'bridgeSlats_batch', rampTrimMat, bSlatMats, true);
+  for (const bm of [bPosts, bPilings, bRails, bBraces, bDecks, bCurbs, bSlats]) {
     if (bm) bridgeMeshes.push(bm);
   }
 
@@ -482,6 +534,34 @@ export function buildTrackVisuals(
     }
     emitThinBatch('detail:pebble', 'shoulderPebbles_batch', gravelMat, pebbleMats);
     emitThinBatch('detail:soilClod', 'shoulderClods_batch', dirtMat, clodMats);
+
+    const gravelPebbleMats: Matrix[] = [];
+    let gravelPebbleCount = 0;
+    for (let i = 0; i < samples.length && gravelPebbleCount < 320; i++) {
+      const s = samples[i];
+      if (s.surface !== 'gravel' || s.isBridge || s.isRamp) continue;
+      const halfW = s.width * 0.5;
+      for (const side of [-1, 1]) {
+        const hash = Math.abs(Math.sin(i * 17.18 + side * 43.12) * 43758.5453) % 1;
+        if (hash > 0.65) continue;
+        const lat = side * (hash * (halfW - 0.4));
+        const px = s.position.x + s.right.x * lat;
+        const pz = s.position.z + s.right.z * lat;
+        const py = s.position.y + s.right.y * lat - 0.02;
+        const sc = 0.35 + hash * 0.4;
+        const scaleY = 0.25 + hash * 0.17;
+        gravelPebbleMats.push(
+          Matrix.Compose(
+            new Vector3(sc, scaleY, sc),
+            Quaternion.RotationYawPitchRoll(hash * Math.PI * 2, hash * 0.2, hash * 0.2),
+            new Vector3(px, py, pz),
+          ),
+        );
+        gravelPebbleCount++;
+        if (gravelPebbleCount >= 320) break;
+      }
+    }
+    emitThinBatch('detail:pebble', 'gravelRoadPebbles_batch', gravelMat, gravelPebbleMats);
   }
 
   // 5. Road Puddles are constructed & animated by WaterSystem

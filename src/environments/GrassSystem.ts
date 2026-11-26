@@ -97,21 +97,21 @@ export function generateGrassPlacements(
     let x: number;
     let z: number;
 
-    // 70% tight roadside verge carpet, 22% adjacent slopes & hills, 8% open meadows
+    // 40% within 0.45..4.5m of road, 35% across 4.5..24m hillsides/banks, 25% across open meadows (y < 14m)
     const rollBand = rand();
-    if (rollBand < 0.70) {
+    if (rollBand < 0.40) {
       const s = track.sampleAtDistance(rand() * track.totalLength);
       if (s.isBridge) continue;
       const side = rand() < 0.5 ? -1 : 1;
-      const distOut = minLatClearance + 0.04 + Math.pow(rand(), 1.55) * 4.8;
+      const distOut = minLatClearance + 0.04 + rand() * 4.05;
       const lat = side * (s.width * 0.5 + distOut);
-      x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 0.55;
-      z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 0.55;
-    } else if (rollBand < 0.92) {
+      x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 0.45;
+      z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 0.45;
+    } else if (rollBand < 0.75) {
       const s = track.sampleAtDistance(rand() * track.totalLength);
       if (s.isBridge) continue;
       const side = rand() < 0.5 ? -1 : 1;
-      const distOut = minLatClearance + 4.2 + rand() * 9.5;
+      const distOut = 4.5 + rand() * 19.5;
       const lat = side * (s.width * 0.5 + distOut);
       x = s.position.x + s.flatRight.x * lat + (rand() - 0.5) * 1.1;
       z = s.position.z + s.flatRight.z * lat + (rand() - 0.5) * 1.1;
@@ -127,15 +127,14 @@ export function generateGrassPlacements(
     if (closest.sample.isBridge || absLat <= halfW + minLatClearance) continue;
 
     const y = sampleTerrainHeightForPreset(preset, x, z, track, closest.sample, absLat, halfW);
-    if (preset === 'forest' && y < 0.52) continue;
+    if (preset === 'forest' && (y < 0.52 || y >= 14.0)) continue;
 
-    // Domain-warped simplex clumping
+    // Domain-warped simplex clumping (continuous coverage near track verges, natural thinning further out)
     const wx = x * 0.042 + noise2D(x * 0.025, z * 0.025) * 1.4;
     const wz = z * 0.042 + noise2D(x * 0.025 + 11.4, z * 0.025 + 7.2) * 1.4;
     const clusterN = noise2D(wx, wz) * 0.5 + 0.5;
 
-    const roadsideBoost = absLat < halfW + 7.0 ? 0.36 : 0.08;
-    if (clusterN + roadsideBoost < 0.28 && rand() > 0.32) continue;
+    if (absLat > halfW + 4.5 && clusterN < 0.18 && rand() > 0.35) continue;
 
     // Finite-difference terrain slope normal
     const cX = track.findClosestSample(x + eps, z);
@@ -158,7 +157,6 @@ export function generateGrassPlacements(
       Math.abs(cZ.lateralOffset),
       cZ.sample.width * 0.5,
     );
-    // Cross(tangentZ, tangentX) = (y - hX, eps, y - hZ) normalized (with gentle 0.72 slope blend so blades still reach skyward)
     let nx = (y - hX) * 0.72;
     let ny = eps;
     let nz = (y - hZ) * 0.72;
@@ -167,22 +165,26 @@ export function generateGrassPlacements(
     ny /= nLen;
     nz /= nLen;
 
-    const edgeFactor = Math.min(1, (absLat - (halfW + minLatClearance)) / 2.6);
-    const heightBase = preset === 'school' ? 0.75 + rand() * 0.40 : 0.88 + rand() * 0.60;
-    const scaleY = heightBase * (0.80 + edgeFactor * 0.30);
-    const scaleXZ = 1.25 + rand() * 0.65;
-
     let variety: 0 | 1 | 2 = 0;
     if (preset === 'forest') {
       const speciesRoll = rand() * 0.55 + clusterN * 0.45;
-      if (speciesRoll > 0.66) {
+      if (speciesRoll > 0.68) {
         variety = 1; // tall wild rye
-      } else if (speciesRoll < 0.34 && absLat > halfW + 1.8) {
+      } else if (speciesRoll < 0.32 && absLat > halfW + 1.8) {
         variety = 2; // sedge
       }
     } else {
       variety = rand() < 0.24 ? 1 : rand() < 0.48 ? 2 : 0;
     }
+
+    // Split scale: denser low turf (variety 0/2) vs taller 0.70..1.05 tufts (variety 1)
+    const heightBase = variety === 1
+      ? 0.70 + rand() * 0.35
+      : 0.36 + rand() * 0.26;
+    const scaleY = heightBase;
+    const scaleXZ = variety === 1
+      ? 1.25 + rand() * 0.65
+      : 1.4 + rand() * 0.6;
 
     // Harmonize tint with forestFloor / campus lawn palette
     const tintRoll = rand();
@@ -283,7 +285,7 @@ export class GrassSystem {
     if (!isSoftwareGl) {
       mat.subSurface.isTranslucencyEnabled = true;
       mat.subSurface.translucencyIntensity = 0.34;
-      mat.subSurface.tintColor = new Color3(0.56, 0.88, 0.24);
+      mat.subSurface.tintColor = new Color3(0.38, 0.56, 0.18);
     } else {
       mat.maxSimultaneousLights = 2;
       mat.environmentIntensity = 0.55;

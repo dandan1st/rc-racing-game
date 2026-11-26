@@ -212,22 +212,33 @@ export function createSharedEnvironmentRig(
 
   if (cascadeCount > 0) {
     const mapRes = quality === 'ultra' ? 4096 : 2048;
-    const csm = new CascadedShadowGenerator(mapRes, sunLight);
-    csm.numCascades = cascadeCount;
-    csm.lambda = 0.85;
-    csm.stabilizeCascades = true;
-    csm.autoCalcDepthBounds = true;
-    csm.depthClamp = true;
-    csm.cascadeBlendPercentage = 0.12;
-    csm.usePercentageCloserFiltering = true;
-    csm.filteringQuality =
-      quality === 'medium' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
-    csm.bias = 0.0008;
-    csm.normalBias = 0.012;
-    csm.transparencyShadow = true;
-    sunLight.shadowMinZ = 1;
-    sunLight.shadowMaxZ = 155;
-    shadowGenerator = csm;
+    if (CascadedShadowGenerator.IsSupported) {
+      const csm = new CascadedShadowGenerator(mapRes, sunLight);
+      csm.numCascades = cascadeCount;
+      csm.lambda = 0.85;
+      csm.stabilizeCascades = true;
+      csm.autoCalcDepthBounds = true;
+      csm.depthClamp = true;
+      csm.cascadeBlendPercentage = 0.12;
+      csm.usePercentageCloserFiltering = true;
+      csm.filteringQuality =
+        quality === 'medium' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_HIGH;
+      csm.bias = 0.0008;
+      csm.normalBias = 0.012;
+      csm.transparencyShadow = true;
+      sunLight.shadowMinZ = 1;
+      sunLight.shadowMaxZ = 155;
+      shadowGenerator = csm;
+    } else {
+      try {
+        const sg = new ShadowGenerator(mapRes, sunLight);
+        sunLight.shadowMinZ = 1;
+        sunLight.shadowMaxZ = 155;
+        shadowGenerator = sg;
+      } catch {
+        shadowGenerator = null;
+      }
+    }
   }
 
   const imgCfg = scene.imageProcessingConfiguration;

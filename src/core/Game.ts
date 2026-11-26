@@ -1,5 +1,6 @@
-import { AbstractMesh, Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
+import { AbstractMesh, Engine, Logger, WebGPUEngine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
+import '@babylonjs/core/Engines/WebGPU/webgpuShaderProcessorsGLSL';
 import { AssetManager } from './AssetManager';
 import { FOREST_RUSH_TRACK } from '../levels/forestRush';
 import { METRO_MINI_PRIX_TRACK } from '../levels/cityStreet';
@@ -49,12 +50,14 @@ interface ActiveRacer {
   ai: AIDriver | null;
 }
 
-function detectSoftwareWebGL(canvas: HTMLCanvasElement): boolean {
+function detectSoftwareWebGL(): boolean {
   try {
-    if (navigator.webdriver) return true;
+    if (typeof navigator !== 'undefined' && navigator.webdriver) return true;
+    if (typeof document === 'undefined') return false;
+    const scratch = document.createElement('canvas');
     const gl =
-      (canvas.getContext('webgl2') as WebGLRenderingContext | null) ||
-      (canvas.getContext('webgl') as WebGLRenderingContext | null);
+      (scratch.getContext('webgl2') as WebGLRenderingContext | null) ||
+      (scratch.getContext('webgl') as WebGLRenderingContext | null);
     if (!gl) return false;
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     if (dbg) {
@@ -67,9 +70,40 @@ function detectSoftwareWebGL(canvas: HTMLCanvasElement): boolean {
   return false;
 }
 
+async function canUseWebGPU(canvas: HTMLCanvasElement): Promise<boolean> {
+  try {
+    if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
+      return false;
+    }
+    if (typeof document === 'undefined') return false;
+
+    // Verify canvas element supports webgpu context
+    if (typeof canvas.getContext !== 'function') return false;
+    const testCanvas = document.createElement('canvas');
+    if (!testCanvas.getContext || !testCanvas.getContext('webgpu')) {
+      return false;
+    }
+
+    // Check adapter availability
+    const adapter =
+      (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })) ||
+      (await navigator.gpu.requestAdapter());
+    if (!adapter) return false;
+
+    // Validate that device creation is permitted and hardware limits are supported
+    const testDevice = await adapter.requestDevice();
+    if (!testDevice) return false;
+    testDevice.destroy();
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class Game {
   private canvas: HTMLCanvasElement;
-  private engine: Engine;
+  private engine: Engine | WebGPUEngine;
   private scene: Scene;
   private assets: AssetManager;
   private envManager: EnvironmentManager;
@@ -108,22 +142,93 @@ export class Game {
   private swRaf: number | null = null;
   private disposed = false;
 
+  public static async create(
+    canvas: HTMLCanvasElement,
+    initialSettings: GameSettings,
+    callbacks: GameCallbacks,
+  ): Promise<Game> {
+    const isSoftwareGl = detectSoftwareWebGL();
+    let engine: Engine | WebGPUEngine;
+    let actualCanvas = canvas;
+
+    const webgpuSupported = !isSoftwareGl && (await canUseWebGPU(canvas));
+
+    if (webgpuSupported) {
+      const origError = Logger.Error;
+      try {
+        Logger.Error = () => {};
+        const webgpuEngine = new WebGPUEngine(actualCanvas, {
+          adaptToDeviceRatio: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+        });
+        await webgpuEngine.initAsync();
+        Logger.Error = origError;
+        engine = webgpuEngine;
+      } catch (err) {
+        Logger.Error = origError;
+        console.warn('WebGPUEngine initialization failed, falling back to WebGL 2:', err);
+        const parent = actualCanvas.parentElement;
+        if (parent) {
+          const freshCanvas = actualCanvas.cloneNode(false) as HTMLCanvasElement;
+          parent.replaceChild(freshCanvas, actualCanvas);
+          actualCanvas = freshCanvas;
+        }
+        try {
+          engine = new Engine(actualCanvas, !isSoftwareGl, {
+            preserveDrawingBuffer: false,
+            stencil: true,
+            antialias: !isSoftwareGl,
+            powerPreference: 'high-performance',
+          });
+        } catch {
+          const { NullEngine } = await import('@babylonjs/core');
+          engine = new NullEngine() as unknown as Engine;
+        }
+      }
+    } else {
+      try {
+        engine = new Engine(actualCanvas, !isSoftwareGl, {
+          preserveDrawingBuffer: false,
+          stencil: true,
+          antialias: !isSoftwareGl,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        const { NullEngine } = await import('@babylonjs/core');
+        engine = new NullEngine() as unknown as Engine;
+      }
+    }
+
+    return new Game(actualCanvas, initialSettings, callbacks, engine, isSoftwareGl);
+  }
+
+  public getRenderingCanvas(): HTMLCanvasElement {
+    return (this.engine.getRenderingCanvas() as HTMLCanvasElement) || this.canvas;
+  }
+
   constructor(
     canvas: HTMLCanvasElement,
     initialSettings: GameSettings,
     callbacks: GameCallbacks,
+    providedEngine?: Engine | WebGPUEngine,
+    providedSoftwareGl?: boolean,
   ) {
     this.canvas = canvas;
     this.settings = { ...initialSettings };
     this.callbacks = callbacks;
-    this.isSoftwareGl = detectSoftwareWebGL(canvas);
+    this.isSoftwareGl = providedSoftwareGl ?? detectSoftwareWebGL();
 
-    this.engine = new Engine(canvas, !this.isSoftwareGl, {
-      preserveDrawingBuffer: false,
-      stencil: true,
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    if (providedEngine) {
+      this.engine = providedEngine;
+    } else {
+      this.engine = new Engine(canvas, !this.isSoftwareGl, {
+        preserveDrawingBuffer: false,
+        stencil: true,
+        antialias: !this.isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    }
     this.applyHardwareScaling();
 
     this.scene = new Scene(this.engine);
@@ -242,7 +347,8 @@ export class Game {
         : this.settings.graphicsQuality === 'medium'
           ? 1.5
           : 2.0;
-    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, maxDpr));
+    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    this.engine.setHardwareScalingLevel(1 / Math.min(dpr, maxDpr));
   }
 
   private clearRacers(): void {
@@ -937,26 +1043,38 @@ export class Game {
   };
 
   private bindEvents(): void {
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onBlur);
-    document.addEventListener('visibilitychange', this.onVisibilityChange);
-    window.addEventListener('resize', this.onResize);
-    this.canvas.addEventListener('webglcontextlost', this.onContextLost);
-    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('keyup', this.onKeyUp);
+      window.addEventListener('blur', this.onBlur);
+      window.addEventListener('resize', this.onResize);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (this.canvas?.addEventListener) {
+      this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+      this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+    }
   }
 
   public dispose(): void {
     this.disposed = true;
-    if (this.swTimer !== null) clearTimeout(this.swTimer);
-    if (this.swRaf !== null) cancelAnimationFrame(this.swRaf);
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('blur', this.onBlur);
-    document.removeEventListener('visibilitychange', this.onVisibilityChange);
-    window.removeEventListener('resize', this.onResize);
-    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
-    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    if (this.swTimer !== null && typeof clearTimeout !== 'undefined') clearTimeout(this.swTimer);
+    if (this.swRaf !== null && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.swRaf);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.onKeyDown);
+      window.removeEventListener('keyup', this.onKeyUp);
+      window.removeEventListener('blur', this.onBlur);
+      window.removeEventListener('resize', this.onResize);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
+    if (this.canvas?.removeEventListener) {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    }
 
     this.clearRacers();
     this.activeEnv?.dispose();

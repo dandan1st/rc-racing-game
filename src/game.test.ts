@@ -967,3 +967,96 @@ test('Phase B polish: Lexan metallic clearCoat, SharedEnvironmentRig bloom/grain
     }
   }
 });
+
+test('Game.create initializes cleanly with WebGPU detection and seamless WebGL fallback', async () => {
+  const prevOffscreen = (globalThis as Record<string, unknown>).OffscreenCanvas;
+  const noopCtx = new Proxy(
+    {
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+      getImageData: () => ({ data: new Uint8ClampedArray(16) }),
+      measureText: () => ({ width: 10 }),
+      canvas: { width: 64, height: 64 },
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<string, unknown>)[prop as string];
+        return () => {};
+      },
+    },
+  );
+  (globalThis as Record<string, unknown>).OffscreenCanvas = class {
+    constructor(public width: number, public height: number) {}
+    getContext() {
+      return noopCtx;
+    }
+  };
+
+  const { NullEngine } = await import('@babylonjs/core');
+  const engineProto = NullEngine.prototype as unknown as { _gl?: Record<string, unknown> };
+  const prevGl = engineProto._gl;
+  engineProto._gl = new Proxy(
+    {
+      UNSIGNED_BYTE: 5121,
+      FLOAT: 5126,
+      HALF_FLOAT: 5131,
+      RGBA: 6408,
+      TEXTURE_2D: 3553,
+      TEXTURE_CUBE_MAP: 34067,
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<string, unknown>)[prop as string];
+        return () => {};
+      },
+    },
+  );
+
+  try {
+    const { Game } = await import('./core/Game');
+    const dummyCanvas = {
+      getContext: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800 }),
+      style: {},
+      width: 800,
+      height: 600,
+    } as unknown as HTMLCanvasElement;
+
+    let screenChanged = false;
+    const game = await Game.create(
+      dummyCanvas,
+      {
+        difficulty: 'normal',
+        masterVolume: 0.5,
+        muted: false,
+        graphicsQuality: 'medium',
+        showTouchControls: false,
+      },
+      {
+        onScreenChange: () => { screenChanged = true; },
+        onHUDUpdate: () => {},
+        onCameraModeChange: () => {},
+      },
+    );
+
+    assert.ok(game, 'Game instance should be created');
+    assert.ok(game.track, 'Track should be generated');
+    assert.equal(typeof game.getRenderingCanvas, 'function', 'Game should expose getRenderingCanvas');
+    assert.ok(game.getRenderingCanvas(), 'Rendering canvas should be accessible');
+
+    game.startRace();
+    assert.ok(screenChanged, 'Screen change should fire on startRace');
+
+    game.dispose();
+  } finally {
+    engineProto._gl = prevGl;
+    if (prevOffscreen === undefined) {
+      delete (globalThis as Record<string, unknown>).OffscreenCanvas;
+    } else {
+      (globalThis as Record<string, unknown>).OffscreenCanvas = prevOffscreen;
+    }
+  }
+});
+

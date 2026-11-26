@@ -794,7 +794,79 @@ export function buildForestVegetation(
     );
   }
 
+  // --- Dedicated Hillside / Mountain Scatter Pass (y > 3.2 && absLat > halfW + 8) ---
+  let mountainTreesSpawned = 0;
+  for (let attempt = 0; attempt < 400 && mountainTreesSpawned < 75; attempt++) {
+    const rx = -160 + rand() * 340;
+    const rz = -140 + rand() * 360;
+    const closest = track.findClosestSample(rx, rz);
+    const absLat = Math.abs(closest.lateralOffset);
+    const halfW = closest.sample.width * 0.5;
+    if (absLat <= halfW + 8.0 || closest.sample.isBridge) continue;
+
+    const { y: ry } = sampleForestGroundY(rx, rz, closest);
+    if (ry <= 3.2) continue;
+
+    const scale = 0.65 + rand() * 0.55;
+    const rotY = rand() * Math.PI * 2;
+    if (rand() < 0.6) {
+      spawnTallPine(rx, ry, rz, scale, rotY, 3000 + mountainTreesSpawned);
+    } else {
+      spawnSpruce(rx, ry, rz, scale, rotY, 3000 + mountainTreesSpawned);
+    }
+    mountainTreesSpawned++;
+  }
+
+  let mountainShrubsSpawned = 0;
+  for (let attempt = 0; attempt < 600 && mountainShrubsSpawned < 130; attempt++) {
+    const rx = -160 + rand() * 340;
+    const rz = -140 + rand() * 360;
+    const closest = track.findClosestSample(rx, rz);
+    const absLat = Math.abs(closest.lateralOffset);
+    const halfW = closest.sample.width * 0.5;
+    if (absLat <= halfW + 8.0 || closest.sample.isBridge) continue;
+
+    const { y: ry } = sampleForestGroundY(rx, rz, closest);
+    if (ry <= 3.2) continue;
+
+    const ss = 0.55 + rand() * 0.65;
+    shrubMats.push(
+      Matrix.Compose(
+        new Vector3(ss, ss * 0.75, ss),
+        Quaternion.RotationYawPitchRoll(rand() * Math.PI * 2, 0, 0),
+        new Vector3(rx, ry + 0.22 * ss, rz),
+      ),
+    );
+    mountainShrubsSpawned++;
+  }
+
+  let mountainBouldersSpawned = 0;
+  for (let attempt = 0; attempt < 500 && mountainBouldersSpawned < 110; attempt++) {
+    const rx = -160 + rand() * 340;
+    const rz = -140 + rand() * 360;
+    const closest = track.findClosestSample(rx, rz);
+    const absLat = Math.abs(closest.lateralOffset);
+    const halfW = closest.sample.width * 0.5;
+    if (absLat <= halfW + 8.0 || closest.sample.isBridge) continue;
+
+    const { y: ry } = sampleForestGroundY(rx, rz, closest);
+    if (ry <= 3.2) continue;
+
+    const sx = 0.8 + rand() * 1.4;
+    const sy = 0.5 + rand() * 0.9;
+    const sz = 0.8 + rand() * 1.4;
+    satGraniteMats.push(
+      Matrix.Compose(
+        new Vector3(sx, sy, sz),
+        Quaternion.RotationYawPitchRoll(rand() * Math.PI * 2, (rand() - 0.5) * 0.3, (rand() - 0.5) * 0.3),
+        new Vector3(rx, ry - sy * 0.45, rz),
+      ),
+    );
+    mountainBouldersSpawned++;
+  }
+
   // --- 5. Trackside Timber Corner Fencing (Batched ThinInstances + Preserved Colliders) ---
+  const postData: Array<{ px: number; py: number; pz: number; yaw: number }> = [];
   for (let i = 0; i < track.samples.length; i += 4) {
     const s = track.samples[i];
     if (s.isBridge || s.isRamp) continue;
@@ -806,12 +878,33 @@ export function buildForestVegetation(
     const pz = s.position.z + s.flatRight.z * lat;
     const py = sampleForestGroundY(px, pz).y;
     const yaw = Math.atan2(s.tangent.x, s.tangent.z);
+
+    postData.push({ px, py, pz, yaw });
     const qYaw = Quaternion.RotationYawPitchRoll(yaw, 0, 0);
+    fencePostMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(px, py + 0.20, pz)));
+    colliders.push({ x: px, y: py - 0.12, z: pz, radius: 0.3, height: 1.35, kind: 'post' });
+  }
 
-    fencePostMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(px, py + 0.45, pz)));
-    fenceRailMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(px, py + 0.72, pz)));
+  for (let k = 0; k < postData.length - 1; k++) {
+    const pA = postData[k];
+    const pB = postData[k + 1];
+    const distSq = (pB.px - pA.px) ** 2 + (pB.pz - pA.pz) ** 2;
+    if (distSq > 36.0) continue;
 
-    colliders.push({ x: px, y: py, z: pz, radius: 0.3, height: 1.1, kind: 'post' });
+    const midX = (pA.px + pB.px) * 0.5;
+    const midZ = (pA.pz + pB.pz) * 0.5;
+    const midY = (pA.py + pB.py) * 0.5 + 0.48;
+
+    const dx = pB.px - pA.px;
+    const dy = pB.py - pA.py;
+    const dz = pB.pz - pA.pz;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const pitch = Math.asin(Math.max(-1, Math.min(1, dy / len)));
+    const yaw = Math.atan2(dx, dz);
+    const railQ = Quaternion.RotationYawPitchRoll(yaw, pitch, 0);
+    const railScale = new Vector3(1, 1, len / 3.0);
+
+    fenceRailMats.push(Matrix.Compose(railScale, railQ, new Vector3(midX, midY, midZ)));
   }
 
   // Upload ThinInstance batches through ProceduralGeometryLibrary
