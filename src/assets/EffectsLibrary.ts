@@ -79,12 +79,19 @@ export interface EffectPresetConfig {
   minEmitPower: number;
   maxEmitPower: number;
   defaultEmitRate: number;
+  isAnimationSheetEnabled?: boolean;
+  spriteCellWidth?: number;
+  spriteCellHeight?: number;
+  startSpriteCellID?: number;
+  endSpriteCellID?: number;
+  spriteCellChangeSpeed?: number;
+  spriteRandomStartCell?: boolean;
 }
 
 const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
   dust: {
     textureKey: 'dust',
-    baseCapacity: 170,
+    baseCapacity: 190,
     blendMode: ParticleSystem.BLENDMODE_STANDARD,
     color1: [0.56, 0.41, 0.28, 0.56],
     color2: [0.68, 0.52, 0.36, 0.44],
@@ -104,10 +111,17 @@ const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
     minEmitPower: 0.55,
     maxEmitPower: 1.35,
     defaultEmitRate: 0,
+    isAnimationSheetEnabled: true,
+    spriteCellWidth: 128,
+    spriteCellHeight: 128,
+    startSpriteCellID: 0,
+    endSpriteCellID: 15,
+    spriteCellChangeSpeed: 1.4,
+    spriteRandomStartCell: true,
   },
   dirt: {
     textureKey: 'dust',
-    baseCapacity: 170,
+    baseCapacity: 190,
     blendMode: ParticleSystem.BLENDMODE_STANDARD,
     color1: [0.56, 0.41, 0.28, 0.56],
     color2: [0.68, 0.52, 0.36, 0.44],
@@ -127,10 +141,17 @@ const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
     minEmitPower: 0.55,
     maxEmitPower: 1.35,
     defaultEmitRate: 0,
+    isAnimationSheetEnabled: true,
+    spriteCellWidth: 128,
+    spriteCellHeight: 128,
+    startSpriteCellID: 0,
+    endSpriteCellID: 15,
+    spriteCellChangeSpeed: 1.4,
+    spriteRandomStartCell: true,
   },
   roadDust: {
     textureKey: 'dust',
-    baseCapacity: 85,
+    baseCapacity: 110,
     blendMode: ParticleSystem.BLENDMODE_STANDARD,
     color1: [0.72, 0.72, 0.74, 0.44],
     color2: [0.82, 0.82, 0.84, 0.34],
@@ -147,6 +168,13 @@ const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
     minEmitPower: 0.55,
     maxEmitPower: 1.35,
     defaultEmitRate: 0,
+    isAnimationSheetEnabled: true,
+    spriteCellWidth: 128,
+    spriteCellHeight: 128,
+    startSpriteCellID: 0,
+    endSpriteCellID: 15,
+    spriteCellChangeSpeed: 1.2,
+    spriteRandomStartCell: true,
   },
   smoke: {
     textureKey: 'smoke',
@@ -260,10 +288,10 @@ const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
   pollen: {
     textureKey: 'soft',
     baseCapacity: 105,
-    blendMode: ParticleSystem.BLENDMODE_ONEONE,
-    color1: [1.0, 0.96, 0.78, 0.42],
-    color2: [0.88, 0.96, 0.82, 0.28],
-    colorDead: [1, 1, 1, 0],
+    blendMode: ParticleSystem.BLENDMODE_STANDARD,
+    color1: [0.96, 0.92, 0.72, 0.38],
+    color2: [0.84, 0.92, 0.76, 0.26],
+    colorDead: [0.95, 0.95, 0.85, 0],
     minSize: 0.06,
     maxSize: 0.14,
     minLifeTime: 2.4,
@@ -304,24 +332,31 @@ const EFFECT_PRESET_CONFIGS: Record<EffectPresetId, EffectPresetConfig> = {
     color1: [0.86, 0.93, 0.96, 0.15],
     color2: [0.78, 0.88, 0.92, 0.1],
     colorDead: [0.85, 0.92, 0.94, 0],
-    minSize: 1.6,
-    maxSize: 3.6,
+    minSize: 0.7,
+    maxSize: 1.5,
     minLifeTime: 3.2,
     maxLifeTime: 6.2,
     gravity: [0.3, 0.14, 0.1],
-    minEmitBox: [-34, 0.0, -7],
-    maxEmitBox: [34, 0.65, 7],
+    minEmitBox: [-34, 0.0, -6],
+    maxEmitBox: [34, 0.45, 6],
     minEmitPower: 0.15,
     maxEmitPower: 0.4,
     defaultEmitRate: 8,
+    isAnimationSheetEnabled: true,
+    spriteCellWidth: 128,
+    spriteCellHeight: 128,
+    startSpriteCellID: 0,
+    endSpriteCellID: 15,
+    spriteCellChangeSpeed: 0.65,
+    spriteRandomStartCell: true,
   },
   insects: {
     textureKey: 'soft',
     baseCapacity: 28,
-    blendMode: ParticleSystem.BLENDMODE_ONEONE,
-    color1: [0.95, 0.98, 0.72, 0.65],
-    color2: [0.65, 0.75, 0.55, 0.55],
-    colorDead: [0.9, 0.9, 0.7, 0],
+    blendMode: ParticleSystem.BLENDMODE_STANDARD,
+    color1: [0.72, 0.76, 0.56, 0.62],
+    color2: [0.54, 0.6, 0.44, 0.5],
+    colorDead: [0.65, 0.68, 0.52, 0],
     minSize: 0.035,
     maxSize: 0.075,
     minLifeTime: 1.2,
@@ -438,6 +473,17 @@ export class EffectsLibrary {
 
     ps.particleTexture = this.texBundle[cfg.textureKey];
     ps.blendMode = cfg.blendMode;
+    if (cfg.isAnimationSheetEnabled) {
+      ps.isAnimationSheetEnabled = true;
+      ps.spriteCellWidth = cfg.spriteCellWidth ?? 128;
+      ps.spriteCellHeight = cfg.spriteCellHeight ?? 128;
+      ps.startSpriteCellID = cfg.startSpriteCellID ?? 0;
+      ps.endSpriteCellID = cfg.endSpriteCellID ?? 15;
+      ps.spriteCellChangeSpeed = cfg.spriteCellChangeSpeed ?? 1.0;
+      if (cfg.spriteRandomStartCell !== undefined) {
+        ps.spriteRandomStartCell = cfg.spriteRandomStartCell;
+      }
+    }
     if (opts.emitter) {
       ps.emitter = opts.emitter;
     }

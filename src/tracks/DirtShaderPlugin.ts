@@ -81,6 +81,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
           #ifdef DIRT_DETAIL
             varying vec3 vDirtWorldPos;
             varying vec2 vDirtUv;
+            varying float vDirtNormU;
             varying float vDirtNormalY;
           #endif
         `,
@@ -91,6 +92,11 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               vDirtUv = uv;
             #else
               vDirtUv = vec2(0.5, 0.0);
+            #endif
+            #ifdef UV2
+              vDirtNormU = uv2.x;
+            #else
+              vDirtNormU = vDirtUv.x;
             #endif
             #ifdef NORMAL
               vDirtNormalY = clamp(vNormalW.y, 0.0, 1.0);
@@ -108,6 +114,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
           #ifdef DIRT_DETAIL
             varying vec3 vDirtWorldPos;
             varying vec2 vDirtUv;
+            varying float vDirtNormU;
             varying float vDirtNormalY;
 
             float dirtHash21(vec2 p) {
@@ -170,15 +177,15 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               return vec3(f1, clamp(f2 - f1, 0.0, 1.0), id);
             }
 
-            float computeDirtRoughnessDelta(vec2 wp, vec2 uv, float worldY, float normalY, float mode) {
+            float computeDirtRoughnessDelta(vec2 wp, float normU, float worldY, float normalY, float mode) {
               float macroPatch = dirtFbm(wp * 0.14);
               if (mode < 0.5) {
                 // Dirt: compacted damp racing ruts are smoother, dusty edges rougher
                 float rutWarp = (macroPatch - 0.5) * 0.07;
-                float r1 = exp(-pow((uv.x - (0.32 + rutWarp)) / 0.095, 2.0));
-                float r2 = exp(-pow((uv.x - (0.68 + rutWarp)) / 0.095, 2.0));
+                float r1 = exp(-pow((normU - (0.32 + rutWarp)) / 0.095, 2.0));
+                float r2 = exp(-pow((normU - (0.68 + rutWarp)) / 0.095, 2.0));
                 float rut = clamp(r1 + r2, 0.0, 1.0);
-                float edgeDust = smoothstep(0.24, 0.48, abs(uv.x - 0.5));
+                float edgeDust = smoothstep(0.24, 0.48, abs(normU - 0.5));
                 return -rut * 0.18 + edgeDust * 0.1;
               } else if (mode < 1.5) {
                 // Gravel: dry angular crushed stone
@@ -194,19 +201,19 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 return -creekWet * 0.36 - wetPuddle * 0.28 + (1.0 - normalY) * 0.08;
               } else if (mode < 4.5) {
                 // Asphalt: subtly worn wheel-path rubber sheen
-                float t1 = exp(-pow((uv.x - 0.30) / 0.11, 2.0));
-                float t2 = exp(-pow((uv.x - 0.70) / 0.11, 2.0));
+                float t1 = exp(-pow((normU - 0.30) / 0.11, 2.0));
+                float t2 = exp(-pow((normU - 0.70) / 0.11, 2.0));
                 float worn = clamp(t1 + t2, 0.0, 1.0);
                 return -worn * 0.14;
               } else if (mode < 5.5) {
                 // Concrete: slight traffic polish center, rough weathered stain patches
-                float worn = exp(-pow((uv.x - 0.5) / 0.22, 2.0));
+                float worn = exp(-pow((normU - 0.5) / 0.22, 2.0));
                 float stain = smoothstep(0.58, 0.85, macroPatch);
                 return -worn * 0.1 + stain * 0.14;
               } else if (mode < 6.5) {
                 // Wood bridge: smooth polished tire tracks down center, damp moss edges
-                float worn = exp(-pow((uv.x - 0.5) / 0.26, 2.0));
-                float edgeMoss = smoothstep(0.32, 0.49, abs(uv.x - 0.5));
+                float worn = exp(-pow((normU - 0.5) / 0.26, 2.0));
+                float edgeMoss = smoothstep(0.32, 0.49, abs(normU - 0.5));
                 return -worn * 0.14 + edgeMoss * 0.12;
               } else if (mode < 7.5) {
                 // Mud: dramatic glossy wet ruts vs baked dry soil clods
@@ -223,7 +230,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
         CUSTOM_FRAGMENT_UPDATE_ALPHA: /* glsl */ `
           #ifdef DIRT_DETAIL
             if (abs(uDirtMode.x - 2.0) < 0.5) {
-              float sEdge = abs(vDirtUv.x - 0.5) * 2.0;
+              float sEdge = abs(vDirtNormU - 0.5) * 2.0;
               float sNoise = dirtFbm(vDirtWorldPos.xz * 1.35);
               alpha *= clamp(1.0 - smoothstep(0.32, 0.90, sEdge + (sNoise - 0.5) * 0.42), 0.0, 1.0);
             }
@@ -234,7 +241,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
             metallicRoughness.g = clamp(
               metallicRoughness.g + computeDirtRoughnessDelta(
                 vDirtWorldPos.xz,
-                vDirtUv,
+                vDirtNormU,
                 vDirtWorldPos.y,
                 vDirtNormalY,
                 uDirtMode.x
@@ -248,6 +255,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
           #ifdef DIRT_DETAIL
             vec2 wp = vDirtWorldPos.xz;
             float mode = uDirtMode.x;
+            float bumpH = 0.0;
 
             // Multi-scale non-repeating world-space frequencies breaking up all base UV tiling
             vec2 warp = wp + vec2(dirtNoise(wp * 0.25), dirtNoise(wp * 0.25 + 17.3)) * 1.15;
@@ -258,7 +266,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
 
             if (mode < 0.5) {
               // 0. DIRT: layered granular loam, dual compacted racing grooves, tire scuffs, loose shoulders
-              float uLat = vDirtUv.x;
+              float uLat = vDirtNormU;
               float rutWarp = (macroPatch - 0.5) * 0.075 + sin(vDirtUv.y * 0.45) * 0.03;
               float r1 = exp(-pow((uLat - (0.31 + rutWarp)) / 0.095, 2.0));
               float r2 = exp(-pow((uLat - (0.69 + rutWarp)) / 0.095, 2.0));
@@ -281,6 +289,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               vec3 stoneCol = mix(vec3(0.45, 0.41, 0.36), vec3(0.62, 0.57, 0.50), microGrit);
               surfaceAlbedo = mix(surfaceAlbedo, stoneCol, pebbleMask * 0.22);
               surfaceAlbedo *= 0.88 + microGrit * 0.22;
+              bumpH = soilClump * 0.018 + pebbleMask * 0.014 - tireTracks * 0.008;
             } else if (mode < 1.5) {
               // 1. GRAVEL: crisp multi-size angular Voronoi stones with mineral colors & deep crevice AO
               vec3 gCoarse = dirtVoronoi(wp * 4.4 + midGrain * 0.35);
@@ -301,9 +310,10 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               float gapShadow = mix(0.60, 1.08, stoneMask * 0.65 + fineMask * 0.35);
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * mineral * 1.85, 0.55) * gapShadow;
 
-              float r1 = exp(-pow((vDirtUv.x - 0.31) / 0.10, 2.0));
-              float r2 = exp(-pow((vDirtUv.x - 0.69) / 0.10, 2.0));
+              float r1 = exp(-pow((vDirtNormU - 0.31) / 0.10, 2.0));
+              float r2 = exp(-pow((vDirtNormU - 0.69) / 0.10, 2.0));
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(0.76, 0.73, 0.69), clamp(r1 + r2, 0.0, 1.0) * 0.38);
+              bumpH = (stoneMask * 0.68 + fineMask * 0.32) * 0.045;
             } else if (mode < 2.5) {
               // 2. SHOULDER: natural compacted verge soil & pebbles, feathered transparently into forestTerrain via alpha
               float finePeb = smoothstep(0.84, 0.96, fineStone * 0.65 + microGrit * 0.35);
@@ -336,14 +346,15 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               float fineHairline = 1.0 - smoothstep(0.004, 0.016, abs(dirtFbm(wp * 1.9 + vec2(2.4, 8.1)) - 0.5));
               float hairlineMask = fineHairline * smoothstep(0.62, 0.88, macroTone) * 0.28;
 
-              float t1 = exp(-pow((vDirtUv.x - 0.30) / 0.11, 2.0));
-              float t2 = exp(-pow((vDirtUv.x - 0.70) / 0.11, 2.0));
+              float t1 = exp(-pow((vDirtNormU - 0.30) / 0.11, 2.0));
+              float t2 = exp(-pow((vDirtNormU - 0.70) / 0.11, 2.0));
               float rubberTrack = clamp(t1 + t2, 0.0, 1.0) * (0.65 + 0.35 * dirtNoise(wp * 2.2));
 
               surfaceAlbedo *= mix(vec3(0.92, 0.92, 0.94), vec3(1.10, 1.09, 1.07), macroTone);
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(0.76, 0.76, 0.78), rubberTrack * 0.36);
               surfaceAlbedo = mix(surfaceAlbedo, vec3(0.10, 0.10, 0.11), hairlineMask);
               surfaceAlbedo *= 0.92 + microAgg * 0.16;
+              bumpH = microAgg * 0.008 - hairlineMask * 0.025;
             } else if (mode < 5.5) {
               // 5. CONCRETE: world-space slab joints, subtle pour variations, weather stains & hairline cracks
               vec2 slabGrid = wp * 0.34;
@@ -356,18 +367,20 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               );
               float weatherStain = smoothstep(0.58, 0.86, macroPatch);
               float hairline = 1.0 - smoothstep(0.004, 0.015, abs(dirtFbm(wp * 1.25) - 0.5));
-              float wornCenter = exp(-pow((vDirtUv.x - 0.5) / 0.26, 2.0));
+              float hairlineMask = hairline * smoothstep(0.62, 0.88, midGrain);
+              float wornCenter = exp(-pow((vDirtNormU - 0.5) / 0.26, 2.0));
 
               surfaceAlbedo *= mix(0.93, 1.07, slabRand);
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(0.88, 0.85, 0.79), weatherStain * 0.38);
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.28, 0.27, 0.26), joint * 0.42 + hairline * smoothstep(0.62, 0.88, midGrain) * 0.22);
+              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.28, 0.27, 0.26), joint * 0.42 + hairlineMask * 0.22);
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(0.94, 0.94, 0.96), wornCenter * 0.22);
               surfaceAlbedo *= 0.93 + microGrit * 0.14;
+              bumpH = -joint * 0.042 - hairlineMask * 0.022 + microGrit * 0.007;
             } else if (mode < 6.5) {
               // 6. WOOD: sun-bleached deck wheel path, weathered grain variation & damp mossy curb edges
-              float plankWear = exp(-pow((vDirtUv.x - 0.5) / 0.28, 2.0));
-              float grainStreak = dirtFbm(vec2(vDirtUv.y * 0.65, vDirtUv.x * 8.0) + wp * 0.15);
-              float edgeMoss = smoothstep(0.33, 0.49, abs(vDirtUv.x - 0.5)) * smoothstep(0.35, 0.75, midGrain);
+              float plankWear = exp(-pow((vDirtNormU - 0.5) / 0.28, 2.0));
+              float grainStreak = dirtFbm(vec2(vDirtUv.y * 0.65, vDirtNormU * 8.0) + wp * 0.15);
+              float edgeMoss = smoothstep(0.33, 0.49, abs(vDirtNormU - 0.5)) * smoothstep(0.35, 0.75, midGrain);
 
               surfaceAlbedo *= mix(vec3(0.86, 0.83, 0.80), vec3(1.14, 1.11, 1.06), grainStreak);
               surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(1.12, 1.09, 1.03), plankWear * 0.35);
@@ -382,11 +395,28 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               vec3 dryClay = surfaceAlbedo * mix(0.95, 1.18, clodRidge);
               vec3 wetSilt = vec3(0.11, 0.085, 0.06) * (0.9 + microGrit * 0.2);
               surfaceAlbedo = mix(dryClay, wetSilt, wetMud * 0.85);
+              bumpH = clodRidge * (1.0 - wetMud * 0.85) * 0.052;
             } else {
               // 8. URBAN GROUND: anti-tiling multi-scale surface micro-grain respecting lawn/sidewalk vertex colors cleanly
               float macroTone = dirtFbm(wp * 0.16);
               surfaceAlbedo *= mix(vec3(0.88, 0.89, 0.87), vec3(1.10, 1.11, 1.09), macroTone * 0.65 + midGrain * 0.35);
               surfaceAlbedo *= 0.92 + microGrit * 0.16;
+            }
+
+            // Screen-space surface-gradient bump perturbation (executed uniformly outside branches)
+            vec3 dPosX = dFdx(vPositionW);
+            vec3 dPosY = dFdy(vPositionW);
+            float dBx = dFdx(bumpH);
+            float dBy = dFdy(bumpH);
+            vec3 r1 = cross(dPosY, normalW);
+            vec3 r2 = cross(normalW, dPosX);
+            float det = dot(dPosX, r1);
+            if (abs(det) > 1e-6 && (abs(dBx) + abs(dBy)) > 1e-6) {
+              vec3 surfGrad = sign(det) * (dBx * r1 + dBy * r2);
+              vec3 perturbed = abs(det) * normalW - surfGrad;
+              if (dot(perturbed, perturbed) > 1e-8) {
+                normalW = normalize(perturbed);
+              }
             }
           #endif
         `,

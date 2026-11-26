@@ -251,9 +251,9 @@ export class CloudShadowPlugin extends MaterialPluginBase {
         CUSTOM_FRAGMENT_BEFORE_LIGHTS: /* glsl */ `
           #ifdef CLOUDSHADOW
             float csMask = csSampleCloudMask(vCsWorldPos, uCsOffsetSun, uCsParams);
-            float csStrength = clamp(csMask * uCsParams.z, 0.0, 0.72);
-            // Darken shadowed regions while shifting slightly toward cool skylight blue
-            surfaceAlbedo *= mix(vec3(1.0), vec3(0.54, 0.61, 0.74), csStrength);
+            float csStrength = clamp(csMask * uCsParams.z * 0.52, 0.0, 0.36);
+            // Subtle cool skylight shift in cloud shadows without muddying the ground
+            surfaceAlbedo *= mix(vec3(1.0), vec3(0.72, 0.78, 0.90), csStrength);
           #endif
         `,
       };

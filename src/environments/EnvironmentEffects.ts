@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   IParticleSystem,
   Mesh,
   Scene,
@@ -53,6 +54,7 @@ export class EnvironmentEffects {
     preset: SkyAtmospherePreset = 'forest',
     sharedCloudShadow?: CloudShadowUniformState,
     weatherPreset: WeatherPresetId = 'clear',
+    initialReflectors?: ReadonlyArray<AbstractMesh>,
   ) {
     this.assets = assets;
     this.flagMeshes = flagMeshes;
@@ -78,10 +80,16 @@ export class EnvironmentEffects {
       preset,
       assets,
     );
-    this.water = new WaterSystem(track, scene, sunDirectionToSky, isSoftwareGl, this.isForest);
+    this.water = new WaterSystem(track, scene, sunDirectionToSky, isSoftwareGl, this.isForest, {
+      quality,
+      bumpTexture: assets.waterNormalTex,
+      reflectorMeshes: this.isForest
+        ? [this.sky.skyDome, this.sky.cloudDome, ...(initialReflectors ?? [])]
+        : undefined,
+    });
 
     this.emitterCenter = new Vector3(0, 1.5, 0);
-    this.streamMistCenter = new Vector3(140, 0.72, 125);
+    this.streamMistCenter = new Vector3(140, 0.48, 125);
     this.qualityScale = assets.effectsLibrary.getQualityScale(quality);
 
     // Acquire centralized atmospheric particle systems from EffectsLibrary
@@ -151,6 +159,14 @@ export class EnvironmentEffects {
 
   public getWeatherPreset(): WeatherPresetId {
     return this.weatherPreset;
+  }
+
+  public registerWaterReflectors(meshes: ReadonlyArray<AbstractMesh>): void {
+    this.water.addReflectorMeshes(meshes);
+  }
+
+  public unregisterWaterReflectors(meshes: ReadonlyArray<AbstractMesh>): void {
+    this.water.removeReflectorMeshes(meshes);
   }
 
   public update(

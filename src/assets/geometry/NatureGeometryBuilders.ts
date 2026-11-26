@@ -213,6 +213,79 @@ export function createConiferTrunkPrototype(
   return mesh;
 }
 
+function appendFoliageCard(
+  positions: number[],
+  normals: number[],
+  uvs: number[],
+  colors: number[],
+  indices: number[],
+  origin: Vector3,
+  dir: Vector3,
+  right: Vector3,
+  up: Vector3,
+  length: number,
+  width: number,
+  archDrop: number,
+  foldV: number,
+  aoInner: number,
+  aoOuter: number,
+): void {
+  const segs = 2;
+  const vertBase = positions.length / 3;
+  const halfW = width * 0.5;
+
+  for (let s = 0; s <= segs; s++) {
+    const t = s / segs;
+    const along = t * length;
+    const drop = Math.pow(t, 1.6) * archDrop;
+    const cx = origin.x + dir.x * along + up.x * -drop;
+    const cy = origin.y + dir.y * along + up.y * -drop;
+    const cz = origin.z + dir.z * along + up.z * -drop;
+
+    const shade = aoInner + (aoOuter - aoInner) * t;
+    const r = shade * 0.96;
+    const g = shade * 1.03;
+    const b = shade * 0.92;
+
+    // Left, Center-spine (slightly raised for 3D V-fold), Right
+    positions.push(
+      cx - right.x * halfW,
+      cy - right.y * halfW,
+      cz - right.z * halfW,
+    );
+    positions.push(
+      cx + up.x * foldV,
+      cy + up.y * foldV,
+      cz + up.z * foldV,
+    );
+    positions.push(
+      cx + right.x * halfW,
+      cy + right.y * halfW,
+      cz + right.z * halfW,
+    );
+
+    normals.push(
+      up.x * 0.86 - right.x * 0.35, up.y * 0.86 - right.y * 0.35, up.z * 0.86 - right.z * 0.35,
+      up.x, up.y, up.z,
+      up.x * 0.86 + right.x * 0.35, up.y * 0.86 + right.y * 0.35, up.z * 0.86 + right.z * 0.35,
+    );
+
+    uvs.push(0, t, 0.5, t, 1, t);
+    colors.push(r, g, b, 1, r * 1.03, g * 1.03, b * 1.02, 1, r, g, b, 1);
+  }
+
+  for (let s = 0; s < segs; s++) {
+    const i0 = vertBase + s * 3;
+    const i1 = i0 + 1;
+    const i2 = i0 + 2;
+    const j0 = i0 + 3;
+    const j1 = i0 + 4;
+    const j2 = i0 + 5;
+    indices.push(i0, j0, i1, i1, j0, j1);
+    indices.push(i1, j1, i2, i2, j1, j2);
+  }
+}
+
 export function createConiferVolumetricWhorlPrototype(
   name: string,
   radius: number,
@@ -224,67 +297,75 @@ export function createConiferVolumetricWhorlPrototype(
   subdiv: number,
 ): Mesh {
   const rand = createSeededRandom(seed);
-  const parts: Mesh[] = [];
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
 
   for (let a = 0; a < armCount; a++) {
-    const ang = (a / armCount) * Math.PI * 2 + (rand() - 0.5) * 0.24;
-    const armReach = radius * (0.86 + rand() * 0.26);
-    const bough = MeshBuilder.CreateIcoSphere(`${name}_arm_${a}`, { radius: 0.5, subdivisions: subdiv }, scene);
-    const pos = bough.getVerticesData(VertexBuffer.PositionKind)!;
-    const colors = new Float32Array((pos.length / 3) * 4);
-    for (let i = 0; i < pos.length; i += 3) {
-      let lx = pos[i];
-      let ly = pos[i + 1];
-      let lz = pos[i + 2];
-      const tipT = Math.max(0, Math.min(1, lz + 0.5));
-      const widthTaper = 0.48 + (1 - tipT * 0.72) * 0.62;
-      const tuft = Math.sin(lx * 13.0 + lz * 11.0 + a) * 0.08 + Math.cos(lz * 17.0 - ly * 12.0 + seed) * 0.06;
+    const ang = (a / armCount) * Math.PI * 2 + (rand() - 0.5) * 0.32;
+    const armReach = radius * (0.9 + rand() * 0.24);
+    const armWidth = radius * (0.62 + rand() * 0.16);
+    const lift = thickness * (0.14 + (rand() - 0.5) * 0.26);
 
-      lx *= radius * 0.52 * widthTaper * (1 + tuft);
-      ly = ly * thickness * (1 - tipT * 0.35 + tuft * 0.6) - Math.pow(tipT, 1.5) * droop;
-      lz = (lz + 0.42) * armReach * 0.92;
+    const dir = new Vector3(Math.cos(ang), lift / Math.max(armReach, 0.5), Math.sin(ang)).normalize();
+    const flatRight = new Vector3(-Math.sin(ang), 0, Math.cos(ang)).normalize();
+    const baseUp = Vector3.Cross(flatRight, dir).normalize();
 
-      pos[i] = lx;
-      pos[i + 1] = ly;
-      pos[i + 2] = lz;
+    const rollA = (rand() - 0.5) * 0.45;
+    const rightA = flatRight.scale(Math.cos(rollA)).add(baseUp.scale(Math.sin(rollA))).normalize();
+    const upA = Vector3.Cross(rightA, dir).normalize();
+    const origin = new Vector3(dir.x * radius * 0.06, (rand() - 0.5) * thickness * 0.22, dir.z * radius * 0.06);
 
-      const ci = (i / 3) * 4;
-      const upShade = Math.max(0, Math.min(1, (ly + thickness * 0.5) / (thickness * 1.1)));
-      const tipShade = 0.72 + tipT * 0.34;
-      const shade = (0.46 + upShade * 0.54) * tipShade;
-      colors[ci] = shade * 0.94;
-      colors[ci + 1] = shade * 1.03;
-      colors[ci + 2] = shade * 0.9;
-      colors[ci + 3] = 1.0;
+    // Primary arched horizontal pine bough card
+    appendFoliageCard(
+      positions, normals, uvs, colors, indices,
+      origin, dir, rightA, upA,
+      armReach, armWidth, droop, radius * 0.06,
+      0.56, 1.0,
+    );
+
+    // Secondary crossed vertical-tilted spray card for 3D silhouette fullness
+    if (subdiv >= 1) {
+      const rollB = rollA + (a % 2 === 0 ? 1.12 : -1.12);
+      const rightB = flatRight.scale(Math.cos(rollB)).add(baseUp.scale(Math.sin(rollB))).normalize();
+      const upB = Vector3.Cross(rightB, dir).normalize();
+      appendFoliageCard(
+        positions, normals, uvs, colors, indices,
+        origin, dir, rightB, upB,
+        armReach * 0.9, armWidth * 0.84, droop * 0.75, radius * 0.04,
+        0.52, 0.96,
+      );
     }
-    bough.updateVerticesData(VertexBuffer.PositionKind, pos);
-    bough.setVerticesData(VertexBuffer.ColorKind, colors, false);
-    bough.createNormals(false);
-    bough.rotation.y = ang;
-    parts.push(bough);
   }
 
-  const core = MeshBuilder.CreateIcoSphere(`${name}_core`, { radius: radius * 0.48, subdivisions: Math.max(1, subdiv) }, scene);
-  const cPos = core.getVerticesData(VertexBuffer.PositionKind)!;
-  const cCols = new Float32Array((cPos.length / 3) * 4);
-  for (let i = 0; i < cPos.length; i += 3) {
-    cPos[i + 1] *= 0.82;
-    const ci = (i / 3) * 4;
-    const s = 0.52 + Math.max(0, cPos[i + 1] / (radius * 0.48)) * 0.32;
-    cCols[ci] = s * 0.92;
-    cCols[ci + 1] = s;
-    cCols[ci + 2] = s * 0.88;
-    cCols[ci + 3] = 1.0;
+  // Inner dense needle crown cards hugging trunk (eliminates hollow core)
+  const coreCards = 4;
+  for (let c = 0; c < coreCards; c++) {
+    const ang = (c / coreCards) * Math.PI * 2 + 0.4;
+    const dir = new Vector3(Math.cos(ang) * 0.75, 0.65, Math.sin(ang) * 0.75).normalize();
+    const right = new Vector3(-Math.sin(ang), 0, Math.cos(ang)).normalize();
+    const up = Vector3.Cross(right, dir).normalize();
+    appendFoliageCard(
+      positions, normals, uvs, colors, indices,
+      new Vector3(-dir.x * radius * 0.22, -thickness * 0.2, -dir.z * radius * 0.22),
+      dir, right, up,
+      radius * 0.72, radius * 0.62, droop * 0.35, 0.03,
+      0.46, 0.85,
+    );
   }
-  core.updateVerticesData(VertexBuffer.PositionKind, cPos);
-  core.setVerticesData(VertexBuffer.ColorKind, cCols, false);
-  core.createNormals(false);
-  parts.push(core);
 
-  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
-  merged.name = name;
-  merged.isVisible = false;
-  return merged;
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.colors = colors;
+  vd.indices = indices;
+  vd.applyToMesh(mesh);
+  mesh.isVisible = false;
+  return mesh;
 }
 
 export function createBroadleafVolumetricClusterPrototype(
@@ -295,51 +376,60 @@ export function createBroadleafVolumetricClusterPrototype(
   subdiv: number,
 ): Mesh {
   const rand = createSeededRandom(seed);
-  const parts: Mesh[] = [];
-  const subLobes = [
-    { x: 0, y: 0.15, z: 0, s: 1.0 },
-    { x: 0.62, y: -0.05, z: 0.34, s: 0.78 },
-    { x: -0.58, y: 0.04, z: 0.38, s: 0.74 },
-    { x: 0.12, y: -0.1, z: -0.62, s: 0.76 },
-    { x: -0.35, y: 0.42, z: -0.22, s: 0.68 },
-  ];
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
 
-  for (let l = 0; l < subLobes.length; l++) {
-    const lb = subLobes[l];
-    const lobe = MeshBuilder.CreateIcoSphere(`${name}_lobe_${l}`, { radius: radius * lb.s * 0.62, subdivisions: subdiv }, scene);
-    const pos = lobe.getVerticesData(VertexBuffer.PositionKind)!;
-    const colors = new Float32Array((pos.length / 3) * 4);
-    for (let i = 0; i < pos.length; i += 3) {
-      const vx = pos[i];
-      const vy = pos[i + 1];
-      const vz = pos[i + 2];
-      const tuft = 1 + 0.18 * Math.sin(vx * 5.2 + seed + l) * Math.cos(vz * 4.8 - vy * 4.1) + 0.09 * (rand() - 0.5);
-      const wx = vx * tuft + lb.x * radius * 0.72;
-      const wy = vy * tuft * 0.84 + lb.y * radius * 0.68;
-      const wz = vz * tuft + lb.z * radius * 0.72;
-      pos[i] = wx;
-      pos[i + 1] = wy;
-      pos[i + 2] = wz;
+  const cardCount = subdiv >= 2 ? 18 : 13;
+  for (let c = 0; c < cardCount; c++) {
+    // Fibonacci sphere distribution for natural rounded oak/shrub cluster
+    const yNorm = 1 - (c / Math.max(1, cardCount - 1)) * 1.55; // biased toward upper/mid crown
+    const yClamped = Math.max(-0.55, Math.min(0.95, yNorm));
+    const rHoriz = Math.sqrt(Math.max(0.05, 1 - yClamped * yClamped));
+    const theta = c * 2.399963 + rand() * 0.45;
+    const radDist = radius * (0.14 + rand() * 0.42);
 
-      const radial = Math.min(1, Math.hypot(wx, wz) / (radius * 1.15));
-      const upT = Math.max(0, Math.min(1, (wy + radius * 0.65) / (radius * 1.35)));
-      const ao = 0.44 + upT * 0.44 + radial * 0.18;
-      const ci = (i / 3) * 4;
-      colors[ci] = ao * 0.96;
-      colors[ci + 1] = ao * 1.04;
-      colors[ci + 2] = ao * 0.86;
-      colors[ci + 3] = 1.0;
-    }
-    lobe.updateVerticesData(VertexBuffer.PositionKind, pos);
-    lobe.setVerticesData(VertexBuffer.ColorKind, colors, false);
-    lobe.createNormals(false);
-    parts.push(lobe);
+    const cx = Math.cos(theta) * rHoriz * radDist;
+    const cy = yClamped * radius * 0.48 + (rand() - 0.5) * radius * 0.14;
+    const cz = Math.sin(theta) * rHoriz * radDist;
+
+    const cardYaw = theta + (rand() - 0.5) * 0.85;
+    const tilt = 0.28 + rand() * 0.82;
+    const dir = new Vector3(
+      Math.cos(cardYaw) * Math.cos(tilt),
+      Math.sin(tilt) * (yClamped >= 0 ? 0.55 : -0.35),
+      Math.sin(cardYaw) * Math.cos(tilt),
+    ).normalize();
+    const flatRight = new Vector3(-Math.sin(cardYaw), 0, Math.cos(cardYaw)).normalize();
+    const baseUp = Vector3.Cross(flatRight, dir).normalize();
+    const roll = (rand() - 0.5) * 1.35;
+    const right = flatRight.scale(Math.cos(roll)).add(baseUp.scale(Math.sin(roll))).normalize();
+    const up = Vector3.Cross(right, dir).normalize();
+
+    const cardSpan = radius * (0.88 + rand() * 0.34);
+    const origin = new Vector3(cx - dir.x * cardSpan * 0.46, cy - dir.y * cardSpan * 0.46, cz - dir.z * cardSpan * 0.46);
+    const upShade = Math.max(0.5, Math.min(1.04, 0.72 + yClamped * 0.34));
+
+    appendFoliageCard(
+      positions, normals, uvs, colors, indices,
+      origin, dir, right, up,
+      cardSpan, cardSpan * 0.96, cardSpan * 0.14, cardSpan * 0.08,
+      upShade * 0.88, upShade,
+    );
   }
 
-  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
-  merged.name = name;
-  merged.isVisible = false;
-  return merged;
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.colors = colors;
+  vd.indices = indices;
+  vd.applyToMesh(mesh);
+  mesh.isVisible = false;
+  return mesh;
 }
 
 export function createFernPrototype(name: string, scene: Scene, segs = 5): Mesh {
@@ -422,8 +512,8 @@ export function createGrassClusterGeometry(
 
   const isTall = variety === 1;
   const isSedge = variety === 2;
-  // Multi-layered radial blades: inner upright core, mid arched canopy, outer ground-skirt
-  const bladeCount = isTall ? 26 : isSedge ? 24 : 30;
+  // Rich 1:10 RC-scale radial meadow tufts (30-36 blades, lush overlapping silhouette)
+  const bladeCount = isTall ? 32 : isSedge ? 30 : 36;
   const rand = createSeededRandom(variety === 1 ? 3109 : variety === 2 ? 5207 : 1409);
   let vertOffset = 0;
 
@@ -431,43 +521,43 @@ export function createGrassClusterGeometry(
     // 3 layered radial rings
     const ring = b < bladeCount * 0.28 ? 0 : b < bladeCount * 0.72 ? 1 : 2;
     const ringFraction = b / bladeCount;
-    const az = ringFraction * Math.PI * 2 + (rand() - 0.5) * 0.45;
+    const az = ringFraction * Math.PI * 2 + (rand() - 0.5) * 0.52;
 
-    // Radius from cluster center
+    // Fuller tuft footprint so clusters weave into continuous grassy verges
     const baseRad = ring === 0
       ? 0.015 + rand() * 0.045
       : ring === 1
-        ? 0.06 + rand() * 0.09
-        : 0.12 + rand() * 0.14;
+        ? 0.070 + rand() * 0.115
+        : 0.155 + rand() * 0.175;
     const bx = Math.cos(az) * baseRad;
     const bz = Math.sin(az) * baseRad;
 
-    // Height and width scaled by ring layer and variety
-    const heightMult = ring === 0 ? 1.08 : ring === 1 ? 0.92 : 0.75;
+    // 1:10 RC scale: 0.34-0.52 standard blades, up to 0.74 tall wild rye
+    const heightMult = ring === 0 ? 1.10 : ring === 1 ? 0.98 : 0.82;
     const bladeH = (isTall
-      ? 0.62 + rand() * 0.38
+      ? 0.50 + rand() * 0.24
       : isSedge
-        ? 0.38 + rand() * 0.26
-        : 0.42 + rand() * 0.32) * heightMult;
+        ? 0.31 + rand() * 0.16
+        : 0.34 + rand() * 0.18) * heightMult;
 
-    const baseWidth = (isTall
-      ? 0.042 + rand() * 0.02
+    const baseWidth = isTall
+      ? 0.032 + rand() * 0.012
       : isSedge
-        ? 0.082 + rand() * 0.035
-        : 0.058 + rand() * 0.026);
+        ? 0.038 + rand() * 0.013
+        : 0.033 + rand() * 0.012;
 
-    // Outward lean and arch curvature
+    // Outward lean and arch curvature proportional to blade height
     const lean = (ring === 0
-      ? 0.08 + rand() * 0.10
+      ? 0.07 + rand() * 0.08
       : ring === 1
-        ? 0.22 + rand() * 0.16
-        : 0.38 + rand() * 0.22) * (isTall ? 0.85 : 1.15);
+        ? 0.16 + rand() * 0.12
+        : 0.25 + rand() * 0.15) * (isTall ? 0.94 : 1.14);
 
     const dirX = Math.cos(az);
     const dirZ = Math.sin(az);
     const sideX = -dirZ;
     const sideZ = dirX;
-    const tone = 0.92 + rand() * 0.18;
+    const tone = 0.92 + rand() * 0.16;
 
     // Colors: rich root green -> vibrant chlorophyll body -> sunlit tips
     const r0 = isTall ? 0.19 : isSedge ? 0.16 : 0.18;

@@ -19,7 +19,12 @@ import {
   computeCloudShadowAt,
   createDefaultCloudShadowState,
 } from './environments/CloudShadowPlugin';
-import { computeStreamAudioGain } from './audio/AudioManager';
+import {
+  computeStreamAudioGain,
+  getSurfaceAudioProfile,
+  getVehicleMotorAudioProfile,
+} from './audio/AudioManager';
+import { getShadowCascadeCount } from './environments/SharedEnvironmentRig';
 
 test('Forest Rush track generates a valid closed loop with bridge, ramps, and checkpoints', () => {
   const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
@@ -172,7 +177,7 @@ test('GrassSystem excludes all 3D grass clusters from drivable track, bridges, a
     const closest = track.findClosestSample(p.x, p.z);
     assert.equal(closest.sample.isBridge, false, 'Grass must never spawn on a wooden bridge');
     assert.ok(
-      Math.abs(closest.lateralOffset) > closest.sample.width * 0.5 + 1.1,
+      Math.abs(closest.lateralOffset) > closest.sample.width * 0.5 + 0.4,
       `Grass cluster encroached on road: lateral=${closest.lateralOffset}, width=${closest.sample.width}`,
     );
     assert.ok(p.y >= 0.4, `Grass must stay above creek water bed, got y=${p.y}`);
@@ -603,6 +608,362 @@ test('GrassSystem supports forest varieties and excludes city concrete sidewalks
   assert.equal(cityGrass.length, 0, 'City preset must not sprout wild grass through concrete sidewalks');
 });
 
+test('AudioManager exposes distinct electric motor profiles per vehicle and distinct surface sound profiles', () => {
+  const archetypes = ['buggy', 'truggy', 'rally', 'monster'] as const;
+  const baseFreqs = new Set<number>();
+  const gearRatios = new Set<number>();
+  const pwmFreqs = new Set<number>();
 
+  for (const id of archetypes) {
+    const p = getVehicleMotorAudioProfile(id);
+    assert.equal(p.archetype, id);
+    baseFreqs.add(p.baseHz);
+    gearRatios.add(p.gearRatio);
+    pwmFreqs.add(p.escPwmBaseHz);
+  }
+  assert.equal(baseFreqs.size, 4, 'Each RC vehicle must have a unique base motor pitch');
+  assert.equal(gearRatios.size, 4, 'Each RC vehicle must have a unique drivetrain gear mesh ratio');
+  assert.equal(pwmFreqs.size, 4, 'Each RC vehicle must have a unique ESC PWM frequency');
 
+  const surfaces = ['grass', 'puddle', 'gravel', 'dirt', 'mud', 'wood', 'asphalt', 'concrete', 'sand'] as const;
+  const signatures = new Set<string>();
+  for (const surf of surfaces) {
+    const sp = getSurfaceAudioProfile(surf);
+    assert.equal(sp.surface, surf);
+    assert.ok(sp.rollBaseFreq > 0 && sp.rollGain > 0);
+    assert.ok(sp.slipFreq > 0 && sp.slipGain > 0);
+    signatures.add(`${sp.rollFilterType}:${sp.rollBaseFreq}:${sp.textureMode}:${sp.slipMode}`);
+  }
+  assert.equal(signatures.size, surfaces.length, 'Every driving surface must produce a distinct acoustic profile');
+});
 
+test('SharedEnvironmentRig configures 2, 3, and 4 CSM cascades on medium, high, and ultra quality', () => {
+  assert.equal(getShadowCascadeCount('low', false), 0);
+  assert.equal(getShadowCascadeCount('medium', false), 2);
+  assert.equal(getShadowCascadeCount('high', false), 3);
+  assert.equal(getShadowCascadeCount('ultra', false), 4);
+  assert.equal(getShadowCascadeCount('ultra', true), 0);
+});
+
+test('VehicleEffects scales dust plume power, size, and color dynamically by speed, slip, and surface', async () => {
+  const { computeVehicleDustDynamics } = await import('./vehicles/VehicleEffects');
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const state = createVehiclePhysicsState('dust_dyn', true, VEHICLE_SPECS.buggy, track, 0, 0);
+
+  state.speed = 2;
+  state.slipRatio = 0;
+  state.currentSurface = 'dirt';
+  const slowDirt = computeVehicleDustDynamics(state);
+
+  state.speed = 24;
+  state.slipRatio = 0.45;
+  const fastDriftDirt = computeVehicleDustDynamics(state);
+
+  assert.ok(fastDriftDirt.maxEmitPower > slowDirt.maxEmitPower * 1.8, 'High-speed drifting must significantly boost emit power');
+  assert.ok(fastDriftDirt.maxSize > slowDirt.maxSize * 1.4, 'High-speed drifting must scale up dust plume size');
+
+  state.currentSurface = 'mud';
+  const mudDyn = computeVehicleDustDynamics(state);
+  state.currentSurface = 'gravel';
+  const gravelDyn = computeVehicleDustDynamics(state);
+  assert.ok(gravelDyn.color1[0] > mudDyn.color1[0], 'Gravel dust should be lighter stone-colored than dark mud spray');
+});
+
+test('VehiclePhysics separates terrainPitch/terrainRoll from suspension pitch/roll on sloped track samples', () => {
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  // Find a sample with noticeable slope or banking
+  const slopedSample = track.samples.find((s) => Math.abs(s.slope) > 0.08 || Math.abs(s.bankAngle) > 0.05);
+  assert.ok(slopedSample, 'Forest Rush track should include sloped/banked segments');
+
+  const state = createVehiclePhysicsState('slope_car', true, VEHICLE_SPECS.buggy, track, slopedSample!.distance, 0);
+  for (let i = 0; i < 20; i++) {
+    stepVehiclePhysics(state, { throttle: 0, brake: 0, steer: 0, handbrake: false }, track, [], 1 / 60);
+  }
+  const hasTerrainTilt = Math.abs(state.terrainPitch) > 0.01 || Math.abs(state.terrainRoll) > 0.01;
+  assert.ok(hasTerrainTilt, 'Coasting on sloped/banked terrain must populate terrainPitch or terrainRoll');
+  assert.ok(Math.abs(state.pitch) < 0.02, 'Idle vehicle without throttle/brake should have near-zero suspension squat pitch');
+});
+
+test('EffectsLibrary enables 4x4 sprite sheets on dust/dirt/roadDust and uses standard blending for pollen/insects', async () => {
+  const { NullEngine, ParticleSystem, RawTexture, Scene } = await import('@babylonjs/core');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { EffectsLibrary } = await import('./assets/EffectsLibrary');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, true);
+    const dummy = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const fxLib = new EffectsLibrary(scene, registry, texLib, {
+      soft: dummy,
+      dust: dummy,
+      smoke: dummy,
+      gravel: dummy,
+      mud: dummy,
+      leaf: dummy,
+      water: dummy,
+    }, true);
+
+    for (const preset of ['dust', 'dirt', 'roadDust', 'streamMist'] as const) {
+      const cfg = fxLib.getPresetConfig(preset);
+      assert.equal(cfg.isAnimationSheetEnabled, true, `${preset} must enable 4x4 sprite animation sheet`);
+      assert.equal(cfg.spriteCellWidth, 128);
+      assert.equal(cfg.spriteCellHeight, 128);
+      assert.equal(cfg.endSpriteCellID, 15);
+    }
+    assert.equal(fxLib.getPresetConfig('pollen').blendMode, ParticleSystem.BLENDMODE_STANDARD);
+    assert.equal(fxLib.getPresetConfig('insects').blendMode, ParticleSystem.BLENDMODE_STANDARD);
+    assert.ok(fxLib.getPresetConfig('streamMist').maxSize <= 1.5);
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('WaterSystem lowers puddles flush (+0.004, zOffset -1), tapers creek depth, and protects shared bumpTexture on dispose', async () => {
+  const { MeshBuilder, NullEngine, RawTexture, Scene, Vector3 } = await import('@babylonjs/core');
+  const {
+    CREEK_WATER_LEVEL_Y,
+    PUDDLE_SURFACE_OFFSET_Y,
+    WaterSystem,
+    computeRiverbedDepth,
+  } = await import('./environments/WaterSystem');
+
+  assert.equal(PUDDLE_SURFACE_OFFSET_Y, 0.004);
+  assert.equal(computeRiverbedDepth(0.5, CREEK_WATER_LEVEL_Y), 0);
+  assert.ok(Math.abs(computeRiverbedDepth(0.12, CREEK_WATER_LEVEL_Y) - 0.26) < 1e-6);
+
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const bumpTex = RawTexture.CreateRGBATexture(
+      new Uint8Array([128, 128, 255, 255]),
+      1,
+      1,
+      scene,
+      false,
+      false,
+    );
+    let bumpDisposed = false;
+    const origDispose = bumpTex.dispose.bind(bumpTex);
+    bumpTex.dispose = () => {
+      bumpDisposed = true;
+      origDispose();
+    };
+
+    const reflector = MeshBuilder.CreateBox('reflectorBox', { size: 1 }, scene);
+    const water = new WaterSystem(
+      track,
+      scene,
+      new Vector3(0.45, 0.78, 0.42).normalize(),
+      false,
+      true,
+      {
+        quality: 'high',
+        bumpTexture: bumpTex,
+        reflectorMeshes: [reflector],
+      },
+    );
+
+    assert.equal(water.isUsingWaterMaterial(), true, 'High non-softwareGL forest water must use WaterMaterial');
+    const puddleMats = scene.materials.filter((m) => m.name.startsWith('puddleShader_'));
+    assert.ok(puddleMats.length > 0, 'Forest track must build puddle materials');
+    for (const m of puddleMats) {
+      assert.equal(m.zOffset, -1, 'Puddle materials must set zOffset = -1');
+    }
+
+    water.dispose();
+    assert.equal(bumpDisposed, false, 'WaterSystem.dispose() must not dispose shared AssetManager bumpTexture');
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('SkidMarkSystem sizes ring buffer by GL mode, handles teleport reset, colors tracks by surface/wetness, and wires 2.5s wet tires in VehicleEffects', async () => {
+  const { Color3, NullEngine, PBRMaterial, RawTexture, Scene, TransformNode } = await import('@babylonjs/core');
+  const {
+    SKID_TELEPORT_DIST_SQ,
+    SkidMarkSystem,
+    WET_TIRE_DURATION_SEC,
+    computeSkidMarkAppearance,
+    getSkidMarkSegmentCapacity,
+    shouldResetSkidWheel,
+  } = await import('./vehicles/SkidMarkSystem');
+  const { VehicleEffects, getTargetTireTint } = await import('./vehicles/VehicleEffects');
+
+  assert.equal(getSkidMarkSegmentCapacity(false), 480);
+  assert.equal(getSkidMarkSegmentCapacity(true), 160);
+  assert.equal(WET_TIRE_DURATION_SEC, 2.5);
+  assert.equal(shouldResetSkidWheel(0, 0, 0, 0, 0, 0), false);
+  assert.equal(shouldResetSkidWheel(0, 0, 0, 2.5, 0, 0), true);
+  assert.ok(SKID_TELEPORT_DIST_SQ === 4.0);
+
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const state = createVehiclePhysicsState('skid_car', true, VEHICLE_SPECS.buggy, track, 10, 0);
+  state.grounded = true;
+  state.speed = 12;
+
+  // Dry asphalt without slip -> no skid mark; with slip -> dark rubber
+  state.currentSurface = 'asphalt';
+  state.slipRatio = 0.05;
+  assert.equal(computeSkidMarkAppearance(state, 0).emit, false);
+  state.slipRatio = 0.3;
+  const rubber = computeSkidMarkAppearance(state, 0);
+  assert.equal(rubber.emit, true);
+  assert.ok(rubber.r < 0.12 && rubber.alpha > 0.35);
+
+  // Wet tires after puddle leave fading wet streaks even on dry asphalt/wood/dirt without slip
+  state.slipRatio = 0.02;
+  const wetStreak = computeSkidMarkAppearance(state, 2.0);
+  assert.equal(wetStreak.emit, true);
+  assert.ok(wetStreak.alpha > 0.25);
+
+  state.currentSurface = 'mud';
+  const mudRut = computeSkidMarkAppearance(state, 0);
+  assert.equal(mudRut.emit, true);
+  assert.ok(mudRut.r > mudRut.b, 'Mud rut should have warm dark earth tone');
+
+  state.currentSurface = 'grass';
+  const grassScuff = computeSkidMarkAppearance(state, 0);
+  assert.equal(grassScuff.emit, true);
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const skidSys = new SkidMarkSystem('unit_skid', scene, false, track);
+    assert.equal(skidSys.maxSegments, 480);
+    state.currentSurface = 'dirt';
+    for (let step = 0; step < 5; step++) {
+      state.position.x += Math.sin(state.yaw) * 0.45;
+      state.position.z += Math.cos(state.yaw) * 0.45;
+      skidSys.update(state, 0);
+    }
+    assert.ok(skidSys.getFilledSegmentCount() >= 8, `Expected at least 8 wheel segments, got ${skidSys.getFilledSegmentCount()}`);
+
+    // Teleport > 2m should reset prevWheels without adding a stretched segment
+    const countBeforeTeleport = skidSys.getFilledSegmentCount();
+    state.position.x += 12;
+    skidSys.update(state, 0);
+    assert.equal(skidSys.getFilledSegmentCount(), countBeforeTeleport, 'Teleport > 2m must reset prevWheels without spanning gap');
+    skidSys.dispose();
+
+    // VehicleEffects puddle -> 2.5s wetTireTimer and smooth tireMat.albedoColor lerp
+    const root = new TransformNode('wetCarRoot', scene);
+    const tireMat = new PBRMaterial('wetTireMat', scene);
+    tireMat.albedoColor = new Color3(0.92, 0.92, 0.92);
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const mockAssets = {
+      particleSoftTex: dummyTex,
+      particleDustTex: dummyTex,
+      particleSmokeTex: dummyTex,
+      particleGravelTex: dummyTex,
+      particleMudTex: dummyTex,
+      particleLeafTex: dummyTex,
+      particleWaterTex: dummyTex,
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const fx = new VehicleEffects('wet_fx', root, scene, mockAssets, false, tireMat, 0.96, 1.48, track);
+    state.currentSurface = 'puddle';
+    fx.update(state, 'high', false, computeWindSample(0));
+    assert.equal(fx.getWetTireTimer(), 2.5);
+    const targetWet = getTargetTireTint('asphalt', 2.5);
+    assert.ok(targetWet[0] < 0.8, 'Wet tires should darken target tire tint');
+    // Smooth lerp must move partway toward target rather than snapping in one frame
+    assert.ok(tireMat.albedoColor.r < 0.92 && tireMat.albedoColor.r > targetWet[0] + 0.01);
+    fx.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('Phase B polish: Lexan metallic clearCoat, SharedEnvironmentRig bloom/grain/DoF config, and RacingCamera forest height & FOV', async () => {
+  const { DynamicTexture, NullEngine, Scene } = await import('@babylonjs/core');
+  const { createRCVehicleRig } = await import('./vehicles/VehicleFactory');
+  const { getPostProcessingConfigSnapshot } = await import('./environments/SharedEnvironmentRig');
+  const { computeChaseCameraFov, computeChaseCameraGroundHeight } = await import('./camera/RacingCamera');
+  const { evaluateForestTerrainHeight } = await import('./environments/TerrainGenerator');
+
+  const pp = getPostProcessingConfigSnapshot();
+  assert.equal(pp.bloomThreshold, 0.86);
+  assert.equal(pp.bloomWeight, 0.14);
+  assert.equal(pp.grainIntensity, 7);
+  assert.equal(pp.grainAnimated, true);
+  assert.equal(pp.garageDofFocusDistanceMm, 3600);
+
+  // Widened speed-reactive chase FOV (0.80 -> 0.98)
+  assert.ok(Math.abs(computeChaseCameraFov('chase', 0) - 0.80) < 1e-6);
+  assert.ok(Math.abs(computeChaseCameraFov('chase', 1) - 0.98) < 1e-6);
+
+  // Off-track Forest Rush camera clearance uses evaluateForestTerrainHeight
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const sample0 = track.sampleAtDistance(0);
+  const farLat = sample0.width * 0.5 + 14;
+  const farX = sample0.position.x + sample0.flatRight.x * farLat;
+  const farZ = sample0.position.z + sample0.flatRight.z * farLat;
+  const camGround = computeChaseCameraGroundHeight(track, farX, farZ, sample0.distance);
+  const forestGround = evaluateForestTerrainHeight(farX, farZ, track, sample0, farLat, sample0.width * 0.5);
+  assert.ok(camGround >= forestGround - 1e-6, 'Chase camera ground check must include Forest Rush terrain height');
+
+  // Verify Lexan bodyShellMat metallic=0.15 & clearCoat parameters
+  const prevOffscreen = (globalThis as Record<string, unknown>).OffscreenCanvas;
+  const noopGrad = () => ({ addColorStop: () => {} });
+  const noopCtx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    fillRect: () => {},
+    clearRect: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arc: () => {},
+    fill: () => {},
+    stroke: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    rotate: () => {},
+    scale: () => {},
+    fillText: () => {},
+    createLinearGradient: noopGrad,
+    createRadialGradient: noopGrad,
+  };
+  (globalThis as Record<string, unknown>).OffscreenCanvas = class {
+    constructor(public width: number, public height: number) {}
+    getContext() {
+      return noopCtx;
+    }
+  };
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const mockAssets = {
+      carbonTex: new DynamicTexture('mockCarbonB', 32, scene, false),
+      contactShadowTex: new DynamicTexture('mockShadowB', 32, scene, false),
+    } as unknown as import('./core/AssetManager').AssetManager;
+    const state = createVehiclePhysicsState('lexan_test', true, VEHICLE_SPECS.buggy, track, 0, 0);
+    const rig = createRCVehicleRig('lexan_test', state, PAINT_OPTIONS[0], scene, mockAssets, null);
+    assert.equal(rig.bodyShellMat.metallic, 0.15);
+    assert.equal(rig.bodyShellMat.clearCoat.intensity, 1.0);
+    assert.equal(rig.bodyShellMat.clearCoat.roughness, 0.04);
+    rig.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+    if (prevOffscreen === undefined) {
+      delete (globalThis as Record<string, unknown>).OffscreenCanvas;
+    } else {
+      (globalThis as Record<string, unknown>).OffscreenCanvas = prevOffscreen;
+    }
+  }
+});

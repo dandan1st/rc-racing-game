@@ -3,6 +3,7 @@ import {
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  Quaternion,
   Scene,
   ShadowGenerator,
   StandardMaterial,
@@ -37,6 +38,7 @@ export interface VehicleRig {
   springCoils?: TransformNode[];
   armSpans?: number[];
   antennaTip: Mesh;
+  bodyShellMat: PBRMaterial;
   brakeMat: PBRMaterial;
   tireMat: PBRMaterial;
   contactShadow: Mesh;
@@ -96,12 +98,12 @@ export function createRCVehicleRig(
   bodyShellMat.albedoTexture = bodyLiveryTex;
   bodyShellMat.bumpTexture = bodyBumpTex;
   bodyShellMat.bumpTexture.level = 0.82;
-  bodyShellMat.albedoColor = new Color3(0.06, 0.06, 0.09);
-  bodyShellMat.metallic = 0.38;
+  bodyShellMat.albedoColor = Color3.White();
+  bodyShellMat.metallic = 0.15;
   bodyShellMat.roughness = 0.16;
   bodyShellMat.clearCoat.isEnabled = true;
   bodyShellMat.clearCoat.intensity = 1.0;
-  bodyShellMat.clearCoat.roughness = 0.03;
+  bodyShellMat.clearCoat.roughness = 0.04;
   mats.push(bodyShellMat);
 
   // Solid Glossy Accent Paint (Endplates, Mirrors, Roll accents)
@@ -1265,7 +1267,7 @@ export function createRCVehicleRig(
   );
   contactShadow.parent = root;
   contactShadow.rotation.x = Math.PI * 0.5;
-  contactShadow.position.y = 0.124;
+  contactShadow.position.y = 0.068;
   const shadowMat = new StandardMaterial(`cShadowMat_${id}`, scene);
   shadowMat.diffuseTexture = assets.contactShadowTex;
   shadowMat.diffuseTexture.hasAlpha = true;
@@ -1298,6 +1300,7 @@ export function createRCVehicleRig(
     springCoils,
     armSpans,
     antennaTip,
+    bodyShellMat,
     brakeMat,
     tireMat,
     contactShadow,
@@ -1320,9 +1323,17 @@ export function syncVehicleRig(
   braking: boolean,
   timeSec: number,
 ): void {
-  // 1. Position and Heading
+  // 1. Position and Heading + Slope/Bank Alignment
   rig.root.position.set(state.position.x, state.position.y, state.position.z);
-  rig.root.rotation.set(0, state.yaw, 0);
+  if (!rig.root.rotationQuaternion) {
+    rig.root.rotationQuaternion = Quaternion.Identity();
+  }
+  Quaternion.RotationYawPitchRollToRef(
+    state.yaw,
+    -state.terrainPitch,
+    -state.terrainRoll,
+    rig.root.rotationQuaternion,
+  );
 
   // 2. Chassis dynamic heave & tilt (pitch for accel squat/brake dive, roll for cornering)
   const avgComp =

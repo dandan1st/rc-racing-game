@@ -49,6 +49,8 @@ export function createVehiclePhysicsState(
     yaw,
     pitch: 0,
     roll: 0,
+    terrainPitch: 0,
+    terrainRoll: 0,
     angularVelocityYaw: 0,
     steerAngle: 0,
     wheelSpin: 0,
@@ -56,6 +58,8 @@ export function createVehiclePhysicsState(
     grounded: true,
     airborneTime: 0,
     landingImpact: 0,
+    wallImpact: 0,
+    obstacleImpact: 0,
     speed: 0,
     forwardSpeed: 0,
     lateralSpeed: 0,
@@ -88,6 +92,8 @@ export function resetVehicleToTrack(
   state.yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
   state.pitch = 0;
   state.roll = 0;
+  state.terrainPitch = 0;
+  state.terrainRoll = 0;
   state.angularVelocityYaw = 0;
   state.steerAngle = 0;
   state.grounded = true;
@@ -109,6 +115,8 @@ export function stepVehiclePhysics(
     state.resetCooldown = Math.max(0, state.resetCooldown - dt);
   }
   state.landingImpact = Math.max(0, state.landingImpact - dt * 3.5);
+  state.wallImpact = Math.max(0, state.wallImpact - dt * 5.0);
+  state.obstacleImpact = Math.max(0, state.obstacleImpact - dt * 5.0);
 
   const sinY = Math.sin(state.yaw);
   const cosY = Math.cos(state.yaw);
@@ -302,6 +310,9 @@ export function stepVehiclePhysics(
       state.velocity.x * postInfo.sample.flatRight.x * sign +
       state.velocity.z * postInfo.sample.flatRight.z * sign;
     if (vOut > 0) {
+      if (postInfo.sample.hasWalls && vOut > 2.0) {
+        state.wallImpact = Math.max(state.wallImpact, clamp(vOut / 18.0, 0.15, 1.0));
+      }
       const restitution = postInfo.sample.hasWalls ? 1.35 : 1.15;
       state.velocity.x -= postInfo.sample.flatRight.x * sign * vOut * restitution;
       state.velocity.z -= postInfo.sample.flatRight.z * sign * vOut * restitution;
@@ -329,6 +340,11 @@ export function stepVehiclePhysics(
 
       const vn = state.velocity.x * nx + state.velocity.z * nz;
       if (vn < 0) {
+        const impactNorm = clamp(Math.abs(vn) / 16.0, 0.18, 1.0);
+        if (impactNorm > state.obstacleImpact) {
+          state.obstacleImpact = impactNorm;
+          state.obstacleImpactKind = obs.kind;
+        }
         state.velocity.x -= 1.45 * vn * nx;
         state.velocity.z -= 1.45 * vn * nz;
         state.velocity.x *= 0.78;
@@ -368,15 +384,15 @@ export function stepVehiclePhysics(
     state.wheelCompressions[w] = lerp(state.wheelCompressions[w], targetComp, clamp(dt * 18, 0, 1));
   }
 
-  // Terrain slope pitch + bank roll + dynamic suspension lean
-  const terrainPitch = state.grounded
+  // Terrain slope pitch + bank roll kept separate from sprung suspension squat/dive & lean
+  const rawTerrainPitch = state.grounded
     ? Math.atan2(
         (wheelGroundHeights[0] + wheelGroundHeights[1]) * 0.5 -
           (wheelGroundHeights[2] + wheelGroundHeights[3]) * 0.5,
         spec.wheelbase,
       )
-    : targetPitchOffset;
-  const terrainRoll = state.grounded
+    : 0;
+  const rawTerrainRoll = state.grounded
     ? Math.atan2(
         (wheelGroundHeights[0] + wheelGroundHeights[2]) * 0.5 -
           (wheelGroundHeights[1] + wheelGroundHeights[3]) * 0.5,
@@ -384,10 +400,10 @@ export function stepVehiclePhysics(
       )
     : 0;
 
-  const desiredPitch = terrainPitch + (state.grounded ? targetPitchOffset : 0);
-  const desiredRoll = terrainRoll + targetRollOffset;
-  state.pitch = lerp(state.pitch, clamp(desiredPitch, -0.55, 0.55), clamp(dt * 12, 0, 1));
-  state.roll = lerp(state.roll, clamp(desiredRoll, -0.42, 0.42), clamp(dt * 12, 0, 1));
+  state.terrainPitch = lerp(state.terrainPitch, clamp(rawTerrainPitch, -0.55, 0.55), clamp(dt * 14, 0, 1));
+  state.terrainRoll = lerp(state.terrainRoll, clamp(rawTerrainRoll, -0.42, 0.42), clamp(dt * 14, 0, 1));
+  state.pitch = lerp(state.pitch, clamp(targetPitchOffset, -0.45, 0.45), clamp(dt * 12, 0, 1));
+  state.roll = lerp(state.roll, clamp(targetRollOffset, -0.25, 0.25), clamp(dt * 12, 0, 1));
 
   // 9. Update telemetry scalars & wheel spin
   state.forwardSpeed = state.velocity.x * finalFwdX + state.velocity.z * finalFwdZ;

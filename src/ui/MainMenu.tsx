@@ -178,14 +178,17 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               {ENVIRONMENT_CATALOG.map((env) => {
                 const isSelected = selectedEnvironment === env.id;
                 return (
-                  <div
+                  <button
                     key={env.id}
+                    type="button"
+                    disabled={env.locked}
+                    aria-pressed={isSelected}
                     onClick={() => {
                       if (!env.locked && (env.id === 'forest' || env.id === 'city' || env.id === 'school')) {
                         onSelectEnvironment(env.id as 'forest' | 'city' | 'school');
                       }
                     }}
-                    className={`rounded-lg border p-4 transition-colors ${
+                    className={`text-left rounded-lg border p-4 transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
                       env.locked
                         ? 'border-white/10 bg-[#131b16]/60 opacity-65 cursor-not-allowed'
                         : isSelected
@@ -207,7 +210,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </div>
                     <p className="text-xs text-slate-300 leading-relaxed mb-2">{env.subtitle}</p>
                     <div className="text-[11px] text-slate-400">{env.surfaceLabel}</div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

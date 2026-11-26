@@ -1,4 +1,4 @@
-import { Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
+import { AbstractMesh, Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { AssetManager } from './AssetManager';
 import { FOREST_RUSH_TRACK } from '../levels/forestRush';
@@ -103,6 +103,7 @@ export class Game {
   private touchInput: VehicleInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
   private hudEmitAccum = 0;
   private elapsedTotalSec = 0;
+  private impactAudioCooldown = 0;
   private swTimer: number | null = null;
   private swRaf: number | null = null;
   private disposed = false;
@@ -226,6 +227,8 @@ export class Game {
     );
     this.activeEnv = built.env;
     this.shadowGenerator = built.shadowGenerator;
+    this.activeEnv.setGarageDepthOfField?.(this.garageOpen);
+    this.audio.setEnvironmentPreset(this.selectedEnvironment);
   }
 
   private applyHardwareScaling(): void {
@@ -244,6 +247,7 @@ export class Game {
 
   private clearRacers(): void {
     this.racers.forEach((r) => {
+      this.activeEnv?.unregisterWaterReflectors?.(r.rig.root.getChildMeshes(false));
       r.effects.dispose();
       r.rig.dispose();
     });
@@ -330,6 +334,7 @@ export class Game {
       identities,
     );
 
+    const carReflectors: AbstractMesh[] = [];
     gridConfigs.forEach((g) => {
       const spec = VEHICLE_SPECS[g.archetype];
       const physics = createVehiclePhysicsState(
@@ -358,6 +363,7 @@ export class Game {
         rig.tireMat,
         spec.trackWidth,
         spec.wheelbase,
+        this.track,
       );
 
       this.racers.push({
@@ -371,11 +377,13 @@ export class Game {
         effects,
         ai: g.isPlayer ? null : new AIDriver(DEFAULT_AI_CONFIGS[g.aiIdx]),
       });
+      carReflectors.push(...rig.root.getChildMeshes(false));
       if (!g.isPlayer && this.garageOpen) {
         rig.root.setEnabled(false);
       }
     });
 
+    this.activeEnv?.registerWaterReflectors?.(carReflectors);
     this.updateStartLights(0);
   }
 
@@ -389,6 +397,7 @@ export class Game {
 
   public setGarageOpen(open: boolean): void {
     this.garageOpen = open;
+    this.activeEnv?.setGarageDepthOfField?.(open);
     this.racers.forEach((r) => {
       if (!r.isPlayer) {
         r.rig.root.setEnabled(!open);
@@ -415,6 +424,7 @@ export class Game {
         this.spawnRacers();
       } else {
         // Rebuild rigs & effects in place so mid-race quality tweaks never reset race progress
+        const carReflectors: AbstractMesh[] = [];
         this.racers.forEach((r) => {
           r.effects.dispose();
           r.rig.dispose();
@@ -436,8 +446,11 @@ export class Game {
             r.rig.tireMat,
             r.physics.spec.trackWidth,
             r.physics.spec.wheelbase,
+            this.track,
           );
+          carReflectors.push(...r.rig.root.getChildMeshes(false));
         });
+        this.activeEnv?.registerWaterReflectors?.(carReflectors);
       }
     }
   }
@@ -445,6 +458,7 @@ export class Game {
   public startRace(): void {
     this.audio.unlock();
     this.garageOpen = false;
+    this.activeEnv?.setGarageDepthOfField?.(false);
     this.spawnRacers();
     this.racePhase = 'countdown';
     this.countdownTimer = 3.2;
@@ -483,6 +497,7 @@ export class Game {
     this.keysHeld.clear();
     this.audio.setRaceActive(false);
     this.garageOpen = false;
+    this.activeEnv?.setGarageDepthOfField?.(false);
     this.spawnRacers();
     this.setScreenState('title');
   }
@@ -551,6 +566,9 @@ export class Game {
 
   private tick(dt: number, wallDt = dt): void {
     this.elapsedTotalSec += dt;
+    if (this.impactAudioCooldown > 0) {
+      this.impactAudioCooldown = Math.max(0, this.impactAudioCooldown - dt);
+    }
     const player = this.getPlayerRacer();
     const camPos = this.racingCamera.camera.position;
 
@@ -674,7 +692,10 @@ export class Game {
 
       const collisionImpact = resolveVehicleCollisions(allPhysics);
       if (collisionImpact > 3.5) {
-        this.audio.playImpact(Math.min(1, collisionImpact / 14));
+        if (this.impactAudioCooldown <= 0) {
+          this.audio.playCollision('car', Math.min(1, collisionImpact / 14));
+          this.impactAudioCooldown = 0.14;
+        }
         if (player) this.racingCamera.addTrauma(Math.min(0.45, collisionImpact / 20));
         for (const racer of this.racers) {
           if (racer.physics.speed > 2.5) {
@@ -722,9 +743,29 @@ export class Game {
         envRes.wind,
       );
 
-      if (racer.isPlayer && racer.physics.landingImpact > 0.25) {
-        this.audio.playImpact(racer.physics.landingImpact * 0.65);
-        this.racingCamera.addTrauma(racer.physics.landingImpact * 0.38);
+      if (racer.isPlayer) {
+        if (racer.physics.landingImpact > 0.25) {
+          this.audio.playCollision('landing', racer.physics.landingImpact * 0.75);
+          this.racingCamera.addTrauma(racer.physics.landingImpact * 0.38);
+          racer.physics.landingImpact = 0;
+        }
+        if (racer.physics.obstacleImpact > 0.16 && this.impactAudioCooldown <= 0) {
+          this.audio.playCollision(
+            'obstacle',
+            racer.physics.obstacleImpact,
+            racer.physics.obstacleImpactKind,
+          );
+          this.racingCamera.addTrauma(racer.physics.obstacleImpact * 0.42);
+          racer.effects.triggerCollisionBurst(racer.physics.obstacleImpact * 10);
+          racer.physics.obstacleImpact = 0;
+          this.impactAudioCooldown = 0.16;
+        }
+        if (racer.physics.wallImpact > 0.16 && this.impactAudioCooldown <= 0) {
+          this.audio.playCollision('wall', racer.physics.wallImpact);
+          this.racingCamera.addTrauma(racer.physics.wallImpact * 0.28);
+          racer.physics.wallImpact = 0;
+          this.impactAudioCooldown = 0.16;
+        }
       }
 
       if (this.racePhase === 'racing') {
@@ -836,6 +877,19 @@ export class Game {
     this.keysHeld.add(e.code);
 
     if (e.repeat) return;
+
+    if (e.code === 'F9') {
+      e.preventDefault();
+      void import('@babylonjs/inspector').then(() => {
+        if (this.disposed) return;
+        if (this.scene.debugLayer.isVisible()) {
+          this.scene.debugLayer.hide();
+        } else {
+          void this.scene.debugLayer.show({ embedMode: true });
+        }
+      });
+      return;
+    }
 
     if (this.screenState === 'playing') {
       if (e.code === 'KeyC') {

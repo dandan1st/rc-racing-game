@@ -1,4 +1,6 @@
 import {
+  AbstractMesh,
+  BaseTexture,
   Color3,
   Engine,
   Mesh,
@@ -10,13 +12,25 @@ import {
   Vector4,
   VertexData,
 } from '@babylonjs/core';
+import { WaterMaterial } from '@babylonjs/materials';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
+import type { GraphicsQuality } from '../types/game';
+import { evaluateForestTerrainHeight } from './TerrainGenerator';
 import type { WindSample } from './WindSystem';
 import {
   CLOUD_SHADOW_GLSL,
   CloudShadowUniformState,
   createDefaultCloudShadowState,
 } from './CloudShadowPlugin';
+
+export const CREEK_WATER_LEVEL_Y = 0.38;
+export const PUDDLE_SURFACE_OFFSET_Y = 0.004;
+
+export interface WaterSystemOptions {
+  quality?: GraphicsQuality;
+  bumpTexture?: BaseTexture;
+  reflectorMeshes?: ReadonlyArray<AbstractMesh>;
+}
 
 export interface PuddleSplashState {
   distance: number;
@@ -39,6 +53,16 @@ export interface PuddleSplashEvent {
 }
 
 /**
+ * Computes exact creek riverbed depth below water level for smooth shoreline tapering.
+ */
+export function computeRiverbedDepth(
+  terrainY: number,
+  waterLevelY = CREEK_WATER_LEVEL_Y,
+): number {
+  return Math.max(0, waterLevelY - terrainY);
+}
+
+/**
  * Pure helper detecting whether any moving vehicle is currently splashing through a road puddle.
  */
 export function detectPuddleSplashes(
@@ -49,7 +73,6 @@ export function detectPuddleSplashes(
   const events: PuddleSplashEvent[] = [];
   for (let i = 0; i < puddles.length; i++) {
     const p = puddles[i];
-    // Throttle re-trigger per puddle while keeping lively ripples
     if (elapsedSec - p.lastSplashTime < 0.24) continue;
     for (let v = 0; v < vehicles.length; v++) {
       const car = vehicles[v];
@@ -75,6 +98,7 @@ const STREAM_VERTEX = /* glsl */ `
 precision highp float;
 attribute vec3 position;
 attribute vec2 uv;
+attribute vec2 uv2;
 uniform mat4 worldViewProjection;
 uniform mat4 world;
 uniform float uTime;
@@ -82,23 +106,26 @@ uniform vec3 uWindVec;
 
 varying vec3 vWorldPos;
 varying vec2 vUv;
+varying float vDepth;
 varying float vWaveH;
 
 void main() {
   vec3 pos = position;
   vec4 wPos = world * vec4(pos, 1.0);
 
-  // Multi-frequency flowing surface undulation in the center channel, fading to 0 at shorelines
-  float bankMask = sin(uv.y * 3.14159265);
+  // Dampen vertical wave chop smoothly to zero where riverbed depth reaches the bank
+  float depthFade = smoothstep(0.0, 0.18, uv2.x);
+  float bankMask = sin(uv.y * 3.14159265) * depthFade;
   float w1 = sin(wPos.x * 0.95 - uTime * 3.2 + wPos.z * 0.55);
   float w2 = cos(wPos.z * 1.65 + uTime * 2.5 - wPos.x * 0.45);
   float w3 = sin(wPos.x * 2.1 + uTime * 4.8 - wPos.z * 1.8);
-  float disp = (w1 * 0.032 + w2 * 0.022 + w3 * 0.012) * bankMask * (0.65 + uWindVec.y * 0.45);
+  float disp = (w1 * 0.028 + w2 * 0.018 + w3 * 0.010) * bankMask * (0.65 + uWindVec.y * 0.45);
   pos.y += disp;
 
   wPos = world * vec4(pos, 1.0);
   vWorldPos = wPos.xyz;
   vUv = uv;
+  vDepth = uv2.x;
   vWaveH = disp;
   gl_Position = worldViewProjection * vec4(pos, 1.0);
 }
@@ -108,6 +135,7 @@ const STREAM_FRAGMENT = /* glsl */ `
 precision highp float;
 varying vec3 vWorldPos;
 varying vec2 vUv;
+varying float vDepth;
 varying float vWaveH;
 
 uniform float uTime;
@@ -138,14 +166,17 @@ float wNoise(vec2 p) {
   );
 }
 
+vec3 acesWaterToneMap(vec3 x) {
+  vec3 a = x * (2.51 * x + 0.03);
+  vec3 b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, 0.0, 1.0);
+}
+
 void main() {
-  // Natural irregular shoreline edge modulation
-  float edgeNoise = wNoise(vWorldPos.xz * 0.55) * 0.14;
-  float crossDist = abs(vUv.y - 0.5) * 2.0 + edgeNoise;
-  float shoreAlpha = 1.0 - smoothstep(0.66, 0.98, crossDist);
+  // Exact terrain riverbed depth taper + subtle organic shoreline ripple
+  float shoreAlpha = smoothstep(0.005, 0.16, vDepth);
   if (shoreAlpha < 0.01) discard;
 
-  // Multi-directional flowing ripples, eddies + wind surface chop
   vec2 flow1 = vWorldPos.xz * vec2(1.05, 1.75) + vec2(-uTime * 1.55, uTime * 0.22);
   vec2 flow2 = vWorldPos.xz * vec2(2.15, 2.75) + vec2(-uTime * 0.95, -uTime * 0.48) + uWindVec.xz * uTime * 0.42;
 
@@ -158,7 +189,6 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  // Realistic Fresnel atmospheric sky + drifting cloud canopy reflection
   float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
   fresnel = clamp(0.14 + fresnel * 0.82, 0.0, 0.96);
 
@@ -173,34 +203,30 @@ void main() {
   }
   skyReflect = mix(vec3(0.22, 0.35, 0.24), skyReflect, smoothstep(-0.15, 0.12, reflDir.y));
 
-  // World-space cloud shadow modulation over creek
   float csMask = csSampleCloudMask(vWorldPos, uCsOffsetSun, uCsParams);
   float sunTrans = 1.0 - clamp(csMask * uCsParams.z, 0.0, 0.65);
 
-  // Convincing depth coloration (amber-pebble shallows vs deep woodland teal)
-  float depthT = smoothstep(0.0, 0.75, 1.0 - crossDist);
+  float depthT = smoothstep(0.02, 0.38, vDepth);
   vec3 shallowCol = vec3(0.26, 0.36, 0.30);
   vec3 deepCol = vec3(0.06, 0.22, 0.28);
   vec3 waterBody = mix(shallowCol, deepCol, depthT) * mix(0.64, 1.0, sunTrans);
 
-  // Shoreline foam & whitewater patches around obstructions/riffles and mid-creek boulders
   float riffle = smoothstep(0.58, 0.90, n1 * 0.56 + n2 * 0.44);
-  float shoreFoam = smoothstep(0.54, 0.88, crossDist) * smoothstep(0.45, 0.80, n2);
-  waterBody += vec3(0.22, 0.25, 0.24) * (riffle * (0.45 + 0.55 * (1.0 - depthT)) + shoreFoam * 0.55);
+  float shoreFoam = (1.0 - smoothstep(0.02, 0.14, vDepth)) * smoothstep(0.45, 0.80, n2);
+  waterBody += vec3(0.22, 0.25, 0.24) * (riffle * (0.45 + 0.55 * (1.0 - depthT)) + shoreFoam * 0.48);
 
-  // Specular sun glints on water ripples
   vec3 H = normalize(L + V);
   float spec = pow(max(dot(N, H), 0.0), 150.0) * 1.8 * sunTrans;
   float broadSpec = pow(max(dot(N, H), 0.0), 24.0) * 0.25 * sunTrans;
 
   vec3 col = mix(waterBody, skyReflect, fresnel) + vec3(1.0, 0.96, 0.84) * (spec + broadSpec);
 
-  // Atmospheric distance fog matching scene.fogStart / scene.fogEnd
   float dist = length(uCameraPos - vWorldPos);
   float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
   col = mix(col, uFogColor, fogFactor);
+  col = acesWaterToneMap(col);
 
-  float alpha = shoreAlpha * mix(0.65, 0.94, depthT * 0.72 + fresnel * 0.28);
+  float alpha = shoreAlpha * mix(0.62, 0.94, depthT * 0.72 + fresnel * 0.28);
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -255,6 +281,12 @@ float pNoise(vec2 p) {
     mix(pHash(i + vec2(0.0, 1.0)), pHash(i + vec2(1.0, 1.0)), u.x),
     u.y
   );
+}
+
+vec3 acesPuddleToneMap(vec3 x) {
+  vec3 a = x * (2.51 * x + 0.03);
+  vec3 b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, 0.0, 1.0);
 }
 
 void main() {
@@ -321,6 +353,7 @@ void main() {
   float dist = length(uCameraPos - vWorldPos);
   float fogFactor = clamp((dist - uFogRange.x) / max(1.0, uFogRange.y - uFogRange.x), 0.0, 1.0);
   col = mix(col, uFogColor, fogFactor);
+  col = acesPuddleToneMap(col);
 
   float alpha = max(wetRimAlpha, waterMask * 0.94);
   gl_FragColor = vec4(col, alpha);
@@ -331,7 +364,9 @@ export class WaterSystem {
   public readonly root: TransformNode;
   public readonly puddles: PuddleSplashState[] = [];
   private readonly streamMesh: Mesh | null;
-  private readonly streamMat: ShaderMaterial | null;
+  private readonly streamShaderMat: ShaderMaterial | null = null;
+  private readonly waterMat: WaterMaterial | null = null;
+  private readonly reflectorSet = new Set<AbstractMesh>();
   private readonly puddleMeshes: Mesh[] = [];
   private readonly puddleMats: ShaderMaterial[] = [];
 
@@ -341,51 +376,92 @@ export class WaterSystem {
     sunDirectionToSky: Vector3,
     isSoftwareGl: boolean,
     includeStream = true,
+    opts?: WaterSystemOptions,
   ) {
     this.root = new TransformNode('proceduralWaterRoot', scene);
 
-    const defCs = createDefaultCloudShadowState(isSoftwareGl);
+    const quality: GraphicsQuality = opts?.quality ?? (isSoftwareGl ? 'low' : 'high');
+    const defCs = createDefaultCloudShadowState(isSoftwareGl || quality === 'low');
 
     // 1. Organic Meandering Creek Stream underneath Wooden Bridge (Forest environment)
     if (includeStream) {
-      this.streamMat = new ShaderMaterial(
-        'streamWaterShader',
-        scene,
-        { vertexSource: STREAM_VERTEX, fragmentSource: STREAM_FRAGMENT },
-        {
-          attributes: ['position', 'uv'],
-          uniforms: [
-            'worldViewProjection',
-            'world',
-            'uTime',
-            'uWindVec',
-            'uSunDir',
-            'uCameraPos',
-            'uFogColor',
-            'uFogRange',
-            'uCsOffsetSun',
-            'uCsParams',
-          ],
-          needAlphaBlending: true,
-        },
-      );
-      this.streamMat.backFaceCulling = false;
-      this.streamMat.alphaMode = Engine.ALPHA_COMBINE;
-      this.streamMat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
-      this.streamMat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
-      this.streamMat.setFloat('uTime', 0);
-      this.streamMat.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
-      this.streamMat.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
-      this.streamMat.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
-      this.streamMat.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
-
-      this.streamMesh = this.buildMeanderingStreamMesh(scene, isSoftwareGl);
+      this.streamMesh = this.buildMeanderingStreamMesh(track, scene, isSoftwareGl);
       this.streamMesh.parent = this.root;
-      this.streamMesh.material = this.streamMat;
+      this.streamMesh.position.y = CREEK_WATER_LEVEL_Y;
       this.streamMesh.isPickable = false;
+      this.streamMesh.hasVertexAlpha = true;
+
+      const useReflectiveWaterMaterial = !isSoftwareGl && quality !== 'low' && Boolean(opts?.bumpTexture);
+
+      if (useReflectiveWaterMaterial && opts?.bumpTexture) {
+        // BabylonJS 9.37.1 WaterMaterial._createRenderTargets references bare `name`; ensure it exists in non-window runtimes
+        if (typeof (globalThis as { name?: unknown }).name === 'undefined') {
+          (globalThis as { name?: string }).name = '';
+        }
+        const rttRes = quality === 'ultra' ? new Vector2(1024, 1024) : new Vector2(512, 512);
+        const wm = new WaterMaterial('forestStreamWaterMat', scene, rttRes);
+        wm.bumpTexture = opts.bumpTexture;
+        wm.waveHeight = 0.05;
+        wm.bumpHeight = 0.28;
+        wm.windForce = -6.5;
+        wm.windDirection = new Vector2(1.0, 0.18);
+        wm.waveLength = 0.24;
+        wm.waveSpeed = 1.6;
+        wm.waveCount = 24;
+        wm.waterColor = new Color3(0.08, 0.21, 0.21);
+        wm.colorBlendFactor = 0.34;
+        wm.waterColor2 = new Color3(0.14, 0.28, 0.32);
+        wm.colorBlendFactor2 = 0.24;
+        wm.specularColor = new Color3(0.95, 0.92, 0.82);
+        wm.specularPower = 96;
+        wm.fresnelSeparate = true;
+        wm.bumpAffectsReflection = true;
+        wm.bumpSuperimpose = true;
+        wm.alpha = 0.96;
+        wm.backFaceCulling = false;
+
+        this.waterMat = wm;
+        this.streamMesh.material = wm;
+        if (opts.reflectorMeshes && opts.reflectorMeshes.length > 0) {
+          this.addReflectorMeshes(opts.reflectorMeshes);
+        }
+      } else {
+        const sm = new ShaderMaterial(
+          'streamWaterShader',
+          scene,
+          { vertexSource: STREAM_VERTEX, fragmentSource: STREAM_FRAGMENT },
+          {
+            attributes: ['position', 'uv', 'uv2'],
+            uniforms: [
+              'worldViewProjection',
+              'world',
+              'uTime',
+              'uWindVec',
+              'uSunDir',
+              'uCameraPos',
+              'uFogColor',
+              'uFogRange',
+              'uCsOffsetSun',
+              'uCsParams',
+            ],
+            needAlphaBlending: true,
+          },
+        );
+        sm.backFaceCulling = false;
+        sm.alphaMode = Engine.ALPHA_COMBINE;
+        sm.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
+        sm.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
+        sm.setFloat('uTime', 0);
+        sm.setColor3('uFogColor', scene.fogColor || new Color3(0.75, 0.84, 0.84));
+        sm.setVector2('uFogRange', new Vector2(scene.fogStart || 115, scene.fogEnd || 360));
+        sm.setVector4('uCsOffsetSun', new Vector4(defCs.offsetX, defCs.offsetY, defCs.sunProjX, defCs.sunProjZ));
+        sm.setVector4('uCsParams', new Vector4(0, defCs.coverage, defCs.shadowStrength, defCs.lowQuality ? 1 : 0));
+
+        this.streamShaderMat = sm;
+        this.streamMesh.material = sm;
+      }
     } else {
       this.streamMesh = null;
-      this.streamMat = null;
     }
 
     // 2. Crown-Conformed Organic Road Puddles with Interactive Splash Ripples
@@ -402,7 +478,7 @@ export class WaterSystem {
         lateralOffset: p.lateralOffset,
         radius: p.radius,
         worldX: centerX,
-        worldY: s.position.y + 0.045 + centerCrown + 0.025,
+        worldY: s.position.y + 0.045 + centerCrown + PUDDLE_SURFACE_OFFSET_Y,
         worldZ: centerZ,
         lastSplashTime: -10,
         splashX: centerX,
@@ -434,6 +510,7 @@ export class WaterSystem {
       );
       mat.backFaceCulling = false;
       mat.alphaMode = Engine.ALPHA_COMBINE;
+      mat.zOffset = -1;
       mat.setVector3('uSunDir', sunDirectionToSky.clone().normalize());
       mat.setVector3('uWindVec', new Vector3(0.4, 0.6, 0.3));
       mat.setFloat('uTime', 0);
@@ -460,7 +537,35 @@ export class WaterSystem {
     });
   }
 
-  private buildMeanderingStreamMesh(scene: Scene, isSoftwareGl: boolean): Mesh {
+  public addReflectorMeshes(meshes: ReadonlyArray<AbstractMesh>): void {
+    if (!this.waterMat) return;
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m || m === this.streamMesh || this.reflectorSet.has(m)) continue;
+      this.reflectorSet.add(m);
+      this.waterMat.addToRenderList(m);
+    }
+  }
+
+  public removeReflectorMeshes(meshes: ReadonlyArray<AbstractMesh>): void {
+    if (!this.waterMat) return;
+    for (let i = 0; i < meshes.length; i++) {
+      const m = meshes[i];
+      if (!m || !this.reflectorSet.has(m)) continue;
+      this.reflectorSet.delete(m);
+      this.waterMat.removeFromRenderList(m);
+    }
+  }
+
+  public isUsingWaterMaterial(): boolean {
+    return this.waterMat !== null;
+  }
+
+  private buildMeanderingStreamMesh(
+    track: GeneratedTrack,
+    scene: Scene,
+    isSoftwareGl: boolean,
+  ): Mesh {
     const segU = isSoftwareGl ? 24 : 44;
     const segV = isSoftwareGl ? 10 : 16;
     const length = 98;
@@ -468,7 +573,12 @@ export class WaterSystem {
 
     const positions: number[] = [];
     const uvs: number[] = [];
+    const uvs2: number[] = [];
+    const colors: number[] = [];
     const indices: number[] = [];
+
+    const cosA = Math.cos(0.18);
+    const sinA = Math.sin(0.18);
 
     for (let iv = 0; iv <= segV; iv++) {
       const v = iv / segV;
@@ -479,12 +589,23 @@ export class WaterSystem {
         const localZ = (v - 0.5) * width + meander;
 
         // Rotate gently by 0.18 rad around (140, 125)
-        const cosA = Math.cos(0.18);
-        const sinA = Math.sin(0.18);
         const wx = 140 + localX * cosA - localZ * sinA;
         const wz = 125 + localX * sinA + localZ * cosA;
-        positions.push(wx, 0.38, wz);
+
+        const closest = track.findClosestSample(wx, wz);
+        const absLat = Math.abs(closest.lateralOffset);
+        const halfW = closest.sample.width * 0.5;
+        const terrainY = evaluateForestTerrainHeight(wx, wz, track, closest.sample, absLat, halfW);
+        const depth = computeRiverbedDepth(terrainY, CREEK_WATER_LEVEL_Y);
+        const shoreAlpha = Math.max(0, Math.min(1, depth / 0.16));
+
+        // Local y = 0 since streamMesh.position.y = CREEK_WATER_LEVEL_Y (0.38)
+        // Gently dip zero-depth bank edges 2cm down so waves never poke out over the bank
+        const edgeDip = (1 - shoreAlpha) * 0.025;
+        positions.push(wx, -edgeDip, wz);
         uvs.push(u, v);
+        uvs2.push(depth, shoreAlpha);
+        colors.push(1.0, 1.0, 1.0, shoreAlpha);
       }
     }
 
@@ -508,6 +629,8 @@ export class WaterSystem {
     vd.positions = positions;
     vd.normals = normals;
     vd.uvs = uvs;
+    vd.uvs2 = uvs2;
+    vd.colors = colors;
     vd.indices = indices;
     vd.applyToMesh(mesh);
     return mesh;
@@ -541,12 +664,12 @@ export class WaterSystem {
         const wx = sCenter.position.x + sCenter.flatRight.x * latOffset + lx * cosY + lz * sinY;
         const wz = sCenter.position.z + sCenter.flatRight.z * latOffset - lx * sinY + lz * cosY;
 
-        // Follow local road surface & parabolic crown so puddle never slices or floats
+        // Follow local road surface & parabolic crown flush at +0.004 above road top
         const closest = track.findClosestSample(wx, wz);
         const halfW = closest.sample.width * 0.5;
         const latF = Math.max(-1, Math.min(1, closest.lateralOffset / halfW));
         const crown = closest.sample.isBridge ? 0 : Math.max(0, 1 - latF * latF) * 0.06;
-        const wy = closest.sample.position.y + 0.045 + crown + 0.025;
+        const wy = closest.sample.position.y + 0.045 + crown + PUDDLE_SURFACE_OFFSET_Y;
 
         positions.push(wx, wy, wz);
         uvs.push(u, v);
@@ -607,13 +730,19 @@ export class WaterSystem {
         )
       : null;
 
-    if (this.streamMat) {
-      this.streamMat.setFloat('uTime', elapsedSec);
-      this.streamMat.setVector3('uWindVec', windVec);
-      this.streamMat.setVector3('uCameraPos', cameraPos);
+    if (this.waterMat) {
+      const len = Math.hypot(wind.dirX, wind.dirZ) || 1;
+      this.waterMat.windDirection.set(wind.dirX / len, wind.dirZ / len);
+      this.waterMat.windForce = -6.5 * (0.8 + wind.strength * 0.35);
+    }
+
+    if (this.streamShaderMat) {
+      this.streamShaderMat.setFloat('uTime', elapsedSec);
+      this.streamShaderMat.setVector3('uWindVec', windVec);
+      this.streamShaderMat.setVector3('uCameraPos', cameraPos);
       if (csOff && csPar) {
-        this.streamMat.setVector4('uCsOffsetSun', csOff);
-        this.streamMat.setVector4('uCsParams', csPar);
+        this.streamShaderMat.setVector4('uCsOffsetSun', csOff);
+        this.streamShaderMat.setVector4('uCsParams', csPar);
       }
     }
 
@@ -634,8 +763,14 @@ export class WaterSystem {
   }
 
   public dispose(): void {
+    this.reflectorSet.clear();
     this.streamMesh?.dispose();
-    this.streamMat?.dispose();
+    if (this.waterMat) {
+      // WaterMaterial.dispose() disposes bumpTexture internally; detach shared AssetManager texture first
+      (this.waterMat as unknown as { bumpTexture: BaseTexture | null }).bumpTexture = null;
+      this.waterMat.dispose();
+    }
+    this.streamShaderMat?.dispose();
     this.puddleMeshes.forEach((m) => m.dispose());
     this.puddleMats.forEach((m) => m.dispose());
     this.root.dispose();

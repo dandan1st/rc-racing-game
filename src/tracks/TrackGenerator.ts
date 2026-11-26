@@ -501,11 +501,11 @@ export class GeneratedTrack {
       return lerp(underBridgeY, rawNaturalY, bridgeClearanceBlend);
     }
 
-    // Smooth blend from road shoulder out to natural terrain over 10m
-    const edgeDist = Math.max(0, info.absLat - (info.halfWidth + 0.9));
+    // Smooth blend from road shoulder out to natural terrain over 11m
+    const edgeDist = Math.max(0, info.absLat - (info.halfWidth + 0.65));
     const blend = Math.min(1, edgeDist / 11.0);
     const smoothBlend = blend * blend * (3 - 2 * blend);
-    return lerp(info.sample.position.y - 0.08, rawNaturalY, smoothBlend);
+    return lerp(info.sample.position.y - 0.22, rawNaturalY, smoothBlend);
   }
 
   public getMinimapPath(stepCount = 96): Array<{ x: number; z: number }> {

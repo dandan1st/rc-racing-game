@@ -1104,105 +1104,206 @@ export function createFoliageCutoutTextures(scene: Scene): {
   fernFrondTex: DynamicTexture;
   grassTuftTex: DynamicTexture;
 } {
-  const s = 256;
+  const s = 512;
   const pineTex = new DynamicTexture('pineBranchTex', s, scene, true);
   const pCtx = pineTex.getContext() as unknown as CanvasRenderingContext2D;
   pCtx.clearRect(0, 0, s, s);
-  for (let layer = 0; layer < 48; layer++) {
-    const t = layer / 48;
-    const cy = s * (0.86 - t * 0.68);
-    const halfSpan = (1 - t * 0.72) * 84 + 16;
-    const jitter = Math.sin(layer * 7.3) * 10;
-    pCtx.fillStyle = layer % 3 === 0 ? '#18361c' : layer % 3 === 1 ? '#224a25' : '#2b592c';
-    pCtx.beginPath();
-    pCtx.ellipse(s * 0.5 + jitter, cy, halfSpan * 0.65, 16 + (1 - t) * 8, 0, 0, Math.PI * 2);
-    pCtx.fill();
-  }
-  pCtx.strokeStyle = '#472f20';
-  pCtx.lineWidth = 7;
+
+  // Central woody bough spine + lateral twigs
+  pCtx.strokeStyle = '#3d281b';
+  pCtx.lineCap = 'round';
+  pCtx.lineWidth = 10;
   pCtx.beginPath();
   pCtx.moveTo(s * 0.5, s * 0.96);
-  pCtx.lineTo(s * 0.5, s * 0.16);
+  pCtx.quadraticCurveTo(s * 0.495, s * 0.55, s * 0.5, s * 0.14);
   pCtx.stroke();
-  for (let i = 0; i < 240; i++) {
-    const t = i / 240;
-    const cy = s * (0.9 - t * 0.76);
-    const spread = (1 - t * 0.68) * 106 + 10;
-    const side = i % 2 === 0 ? -1 : 1;
-    const len = spread * (0.58 + ((i * 37) % 10) / 22);
-    const angle = side * (0.48 + ((i * 19) % 14) * 0.05);
-    const tx = s * 0.5 + Math.sin(angle) * len;
-    const ty = cy - Math.cos(angle) * len * 0.45;
-    const shade = (i * 29) % 4;
-    pCtx.strokeStyle = shade === 0 ? '#1e4222' : shade === 1 ? '#29582b' : shade === 2 ? '#366b32' : '#457a39';
-    pCtx.lineWidth = 4.2;
+
+  for (let b = 0; b < 14; b++) {
+    const t = b / 13;
+    const by = s * (0.88 - t * 0.68);
+    const side = b % 2 === 0 ? -1 : 1;
+    const twigLen = (1 - t * 0.72) * 164 + 26;
+    pCtx.strokeStyle = '#4a3121';
+    pCtx.lineWidth = 4.5 - t * 2.2;
     pCtx.beginPath();
-    pCtx.moveTo(s * 0.5, cy);
+    pCtx.moveTo(s * 0.5, by);
+    pCtx.quadraticCurveTo(s * 0.5 + side * twigLen * 0.5, by - 14, s * 0.5 + side * twigLen, by - 36);
+    pCtx.stroke();
+  }
+
+  // Dense multi-layered pine needle sprays along spine and lateral twigs
+  for (let i = 0; i < 680; i++) {
+    const t = i / 680;
+    const cy = s * (0.91 - t * 0.78);
+    const spread = (1 - t * 0.7) * 195 + 22;
+    const side = i % 2 === 0 ? -1 : 1;
+    const twigT = ((i * 37) % 100) / 100;
+    const ox = s * 0.5 + side * twigT * spread * 0.62;
+    const oy = cy - twigT * 24;
+    const needleLen = 28 + ((i * 19) % 26) * (1 - t * 0.35);
+    const ang = side * (0.36 + ((i * 23) % 18) * 0.055) + Math.sin(i * 1.7) * 0.25;
+    const tx = ox + Math.sin(ang) * needleLen;
+    const ty = oy - Math.cos(ang) * needleLen * 0.68;
+    const shade = (i * 29) % 5;
+    pCtx.strokeStyle =
+      shade === 0
+        ? '#18381c'
+        : shade === 1
+          ? '#224c24'
+          : shade === 2
+            ? '#2c5e2b'
+            : shade === 3
+              ? '#386f33'
+              : '#46803a';
+    pCtx.lineWidth = 3.2;
+    pCtx.beginPath();
+    pCtx.moveTo(ox, oy);
     pCtx.lineTo(tx, ty);
     pCtx.stroke();
   }
   pineTex.hasAlpha = true;
   pineTex.update();
+  pineTex.updateSamplingMode(Texture.TRILINEAR_SAMPLINGMODE);
+  pineTex.anisotropicFilteringLevel = 4;
 
   const leafTex = new DynamicTexture('leafClusterTex', s, scene, true);
   const lCtx = leafTex.getContext() as unknown as CanvasRenderingContext2D;
   lCtx.clearRect(0, 0, s, s);
-  for (let i = 0; i < 58; i++) {
+
+  // Inner twigs branching from cluster center
+  lCtx.strokeStyle = '#483424';
+  lCtx.lineCap = 'round';
+  for (let tw = 0; tw < 7; tw++) {
+    const ang = (tw / 7) * Math.PI * 2 + 0.3;
+    const len = s * (0.22 + (tw % 3) * 0.05);
+    lCtx.lineWidth = 5;
+    lCtx.beginPath();
+    lCtx.moveTo(s * 0.5, s * 0.54);
+    lCtx.lineTo(s * 0.5 + Math.cos(ang) * len, s * 0.5 + Math.sin(ang) * len);
+    lCtx.stroke();
+  }
+
+  // Layered overlapping serrated broadleaf leaves with center veins
+  for (let i = 0; i < 110; i++) {
     const ang = i * 2.39996;
-    const rad = Math.sqrt(i / 58) * (s * 0.36);
+    const rad = Math.sqrt(i / 110) * (s * 0.37);
     const lx = s * 0.5 + Math.cos(ang) * rad;
     const ly = s * 0.5 + Math.sin(ang) * rad;
-    const rx = 18 + (i % 5) * 4;
-    const ry = 12 + (i % 4) * 3;
-    const g = 78 + (i % 6) * 14;
-    lCtx.fillStyle = `rgb(${Math.round(g * 0.58)}, ${g}, ${Math.round(g * 0.42)})`;
+    const len = 32 + (i % 5) * 7;
+    const wid = 17 + (i % 4) * 4;
+    const rot = ang + Math.sin(i * 1.9) * 0.35;
+    const layer = i < 38 ? 0 : i < 78 ? 1 : 2;
+    const gBase = layer === 0 ? 72 : layer === 1 ? 94 : 114;
+    const g = gBase + (i % 6) * 8;
+    const r = Math.round(g * (layer === 2 ? 0.64 : 0.56));
+    const b = Math.round(g * 0.4);
+
+    lCtx.save();
+    lCtx.translate(lx, ly);
+    lCtx.rotate(rot);
+
+    // Serrated leaf silhouette
+    lCtx.fillStyle = `rgb(${r}, ${g}, ${b})`;
     lCtx.beginPath();
-    lCtx.ellipse(lx, ly, rx, ry, ang, 0, Math.PI * 2);
+    lCtx.moveTo(-len * 0.9, 0);
+    const teeth = 5;
+    for (let k = 1; k <= teeth; k++) {
+      const ft = k / teeth;
+      const x = -len * 0.9 + ft * len * 1.8;
+      const env = Math.sin(ft * Math.PI);
+      lCtx.lineTo(x - len * 0.08, -wid * env * 1.05);
+      lCtx.lineTo(x, -wid * env * 0.82);
+    }
+    lCtx.lineTo(len * 0.95, 0);
+    for (let k = teeth; k >= 1; k--) {
+      const ft = k / teeth;
+      const x = -len * 0.9 + ft * len * 1.8;
+      const env = Math.sin(ft * Math.PI);
+      lCtx.lineTo(x, wid * env * 0.82);
+      lCtx.lineTo(x - len * 0.08, wid * env * 1.05);
+    }
+    lCtx.closePath();
     lCtx.fill();
+
+    // Subtle midrib vein
+    lCtx.strokeStyle = `rgba(${Math.min(255, r + 26)}, ${Math.min(255, g + 28)}, ${Math.min(255, b + 14)}, 0.55)`;
+    lCtx.lineWidth = 1.6;
+    lCtx.beginPath();
+    lCtx.moveTo(-len * 0.78, 0);
+    lCtx.lineTo(len * 0.8, 0);
+    lCtx.stroke();
+
+    lCtx.restore();
   }
   leafTex.hasAlpha = true;
   leafTex.update();
+  leafTex.updateSamplingMode(Texture.TRILINEAR_SAMPLINGMODE);
+  leafTex.anisotropicFilteringLevel = 4;
 
   const fernTex = new DynamicTexture('fernFrondTex', s, scene, true);
   const fCtx = fernTex.getContext() as unknown as CanvasRenderingContext2D;
   fCtx.clearRect(0, 0, s, s);
-  fCtx.strokeStyle = '#36682c';
-  fCtx.lineWidth = 4;
+  fCtx.strokeStyle = '#335f28';
+  fCtx.lineCap = 'round';
+  fCtx.lineWidth = 7;
   fCtx.beginPath();
   fCtx.moveTo(s * 0.5, s * 0.98);
-  fCtx.quadraticCurveTo(s * 0.52, s * 0.45, s * 0.5, s * 0.05);
+  fCtx.quadraticCurveTo(s * 0.52, s * 0.45, s * 0.5, s * 0.04);
   fCtx.stroke();
-  for (let p = 0; p < 22; p++) {
-    const t = p / 22;
-    const py = s * (0.92 - t * 0.82);
-    const pinnaLen = Math.sin(t * Math.PI * 0.92) * 86 + 8;
+  for (let p = 0; p < 30; p++) {
+    const t = p / 30;
+    const py = s * (0.93 - t * 0.85);
+    const pinnaLen = Math.sin(t * Math.PI * 0.92) * 185 + 14;
     for (const side of [-1, 1]) {
-      fCtx.fillStyle = p % 2 === 0 ? '#3e7731' : '#4f8c3a';
+      fCtx.fillStyle = p % 2 === 0 ? '#3a722d' : '#4a8837';
       fCtx.beginPath();
-      fCtx.ellipse(s * 0.5 + side * pinnaLen * 0.52, py - 5, pinnaLen * 0.5, 7, side * -0.25, 0, Math.PI * 2);
+      fCtx.ellipse(
+        s * 0.5 + side * pinnaLen * 0.52,
+        py - 8,
+        pinnaLen * 0.52,
+        12 * (1 - t * 0.45),
+        side * -0.26,
+        0,
+        Math.PI * 2,
+      );
       fCtx.fill();
+
+      // Pinna sub-serrations
+      const lobes = Math.max(3, Math.floor((1 - t * 0.6) * 8));
+      fCtx.fillStyle = p % 2 === 0 ? '#458135' : '#579640';
+      for (let l = 1; l < lobes; l++) {
+        const lt = l / lobes;
+        const lx = s * 0.5 + side * pinnaLen * lt;
+        const ly = py - 8 - lt * 12;
+        fCtx.beginPath();
+        fCtx.ellipse(lx, ly, 9 * (1 - t * 0.4), 5.5, side * 0.5, 0, Math.PI * 2);
+        fCtx.fill();
+      }
     }
   }
   fernTex.hasAlpha = true;
   fernTex.update();
+  fernTex.updateSamplingMode(Texture.TRILINEAR_SAMPLINGMODE);
+  fernTex.anisotropicFilteringLevel = 4;
 
   const grassTex = new DynamicTexture('grassTuftTex', s, scene, true);
   const gCtx = grassTex.getContext() as unknown as CanvasRenderingContext2D;
   gCtx.clearRect(0, 0, s, s);
-  for (let i = 0; i < 24; i++) {
-    const bx = s * (0.18 + (i / 23) * 0.64);
-    const lean = (i - 11.5) * 6.5;
-    const topY = 18 + (i % 4) * 26;
+  for (let i = 0; i < 32; i++) {
+    const bx = s * (0.16 + (i / 31) * 0.68);
+    const lean = (i - 15.5) * 10.5;
+    const topY = 26 + (i % 5) * 44;
     gCtx.fillStyle = i % 3 === 0 ? '#4a7a31' : i % 3 === 1 ? '#5d8e39' : '#739f42';
     gCtx.beginPath();
-    gCtx.moveTo(bx - 5, s);
+    gCtx.moveTo(bx - 8, s);
     gCtx.quadraticCurveTo(bx + lean * 0.4, s * 0.55, bx + lean, topY);
-    gCtx.quadraticCurveTo(bx + lean * 0.4 + 4, s * 0.55, bx + 5, s);
+    gCtx.quadraticCurveTo(bx + lean * 0.4 + 6, s * 0.55, bx + 8, s);
     gCtx.closePath();
     gCtx.fill();
   }
   grassTex.hasAlpha = true;
   grassTex.update();
+  grassTex.updateSamplingMode(Texture.TRILINEAR_SAMPLINGMODE);
 
   return { pineBranchTex: pineTex, leafClusterTex: leafTex, fernFrondTex: fernTex, grassTuftTex: grassTex };
 }
@@ -1328,25 +1429,45 @@ export function createGraphicAndParticleTextures(scene: Scene): {
   pTex.hasAlpha = true;
   pTex.update();
 
-  const dustTex = new DynamicTexture('particleDust', 128, scene, true);
+  const dustTex = new DynamicTexture('particleDust', 512, scene, true);
   const dCtx = dustTex.getContext() as unknown as CanvasRenderingContext2D;
-  dCtx.clearRect(0, 0, 128, 128);
-  const lobes: Array<[number, number, number, number]> = [
-    [64, 64, 58, 0.48], [48, 60, 42, 0.34], [80, 58, 40, 0.32],
-    [58, 76, 42, 0.30], [72, 46, 38, 0.28], [50, 46, 34, 0.24],
-    [80, 76, 36, 0.25], [38, 68, 28, 0.18], [90, 66, 26, 0.18],
-  ];
-  for (const [lx, ly, lr, la] of lobes) {
-    const g = dCtx.createRadialGradient(lx, ly, 0, lx, ly, lr);
-    g.addColorStop(0.0, `rgba(255,252,248,${la})`);
-    g.addColorStop(0.35, `rgba(248,242,235,${la * 0.56})`);
-    g.addColorStop(0.72, `rgba(240,234,226,${la * 0.16})`);
-    g.addColorStop(1.0, 'rgba(235,230,222,0)');
-    dCtx.fillStyle = g;
+  dCtx.clearRect(0, 0, 512, 512);
+  for (let cell = 0; cell < 16; cell++) {
+    const col = cell % 4;
+    const row = Math.floor(cell / 4);
+    const ox = col * 128;
+    const oy = row * 128;
+    dCtx.save();
     dCtx.beginPath();
-    dCtx.arc(lx, ly, lr, 0, Math.PI * 2);
-    dCtx.fill();
+    dCtx.rect(ox, oy, 128, 128);
+    dCtx.clip();
+
+    const baseAng = cell * 1.17;
+    const lobeCount = 11;
+    for (let k = 0; k < lobeCount; k++) {
+      const h1 = Math.sin(cell * 17.3 + k * 7.91) * 0.5 + 0.5;
+      const h2 = Math.cos(cell * 11.7 + k * 5.37) * 0.5 + 0.5;
+      const ang = baseAng + k * 0.85 + (h1 - 0.5) * 0.65;
+      const dist = k === 0 ? 0 : 10 + h2 * 24;
+      const lx = ox + 64 + Math.cos(ang) * dist;
+      const ly = oy + 64 + Math.sin(ang) * dist * 0.86;
+      const lr = k === 0 ? 44 + h1 * 8 : 20 + h1 * 22;
+      const la = k === 0 ? 0.42 : 0.16 + h2 * 0.22;
+
+      const g = dCtx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+      g.addColorStop(0.0, `rgba(255,253,249,${la})`);
+      g.addColorStop(0.32, `rgba(250,245,238,${la * 0.58})`);
+      g.addColorStop(0.68, `rgba(242,236,228,${la * 0.18})`);
+      g.addColorStop(1.0, 'rgba(235,230,222,0)');
+      dCtx.fillStyle = g;
+      dCtx.beginPath();
+      dCtx.ellipse(lx, ly, lr * (0.85 + h1 * 0.28), lr * (0.72 + h2 * 0.26), ang, 0, Math.PI * 2);
+      dCtx.fill();
+    }
+    dCtx.restore();
   }
+  dustTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  dustTex.wrapV = Texture.CLAMP_ADDRESSMODE;
   dustTex.hasAlpha = true;
   dustTex.update();
 
@@ -1526,7 +1647,7 @@ export function createAtmosphereCubeTexture(
   sunDirToSky: { x: number; y: number; z: number },
   isSoftwareGl: boolean,
 ): RawCubeTexture {
-  const size = isSoftwareGl ? 32 : 64;
+  const size = isSoftwareGl ? 64 : 128;
   const faces = generateAtmosphereCubeFaces(size, preset, sunDirToSky);
   const cube = new RawCubeTexture(
     scene,
@@ -1535,6 +1656,8 @@ export function createAtmosphereCubeTexture(
     Engine.TEXTUREFORMAT_RGBA,
     Engine.TEXTURETYPE_UNSIGNED_BYTE,
     true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
   );
   cube.name = `envCube_${preset}`;
   return cube;

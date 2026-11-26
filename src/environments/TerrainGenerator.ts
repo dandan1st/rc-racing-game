@@ -15,6 +15,7 @@ import type { GraphicsQuality, TrackSample } from '../types/game';
 
 export interface TerrainVisuals {
   root: TransformNode;
+  terrainMesh: Mesh;
   dispose: () => void;
 }
 
@@ -94,6 +95,28 @@ export function evaluateForestTerrainHeight(
   }
 
   return y;
+}
+
+/**
+ * Pure elevation helper matching SchoolEnvironmentManager's courtyard & lawn profile.
+ */
+export function evaluateSchoolTerrainHeight(
+  x: number,
+  z: number,
+  track: GeneratedTrack,
+  closestSample: TrackSample,
+  absLat: number,
+  halfW: number,
+): number {
+  const roadY = closestSample.position.y;
+  if (absLat < halfW + 3.5) {
+    return roadY - 0.06;
+  }
+  const lawnNoise = valueNoise2(x * 0.045, z * 0.045);
+  const t = Math.min(1, (absLat - (halfW + 3.5)) / 12.0);
+  const smooth = t * t * (3 - 2 * t);
+  const campusLawnY = 0.22 + (lawnNoise - 0.5) * 0.85;
+  return roadY * (1 - smooth) + campusLawnY * smooth;
 }
 
 export function buildForestTerrain(
@@ -293,6 +316,7 @@ export function buildForestTerrain(
 
   return {
     root,
+    terrainMesh,
     dispose: () => {
       // Only dispose per-terrain meshes; shared materials & geometry prototypes stay cached in AssetRegistry
       meshes.forEach((m) => m.dispose());

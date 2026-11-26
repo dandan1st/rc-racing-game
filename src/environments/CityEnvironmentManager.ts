@@ -1,11 +1,5 @@
 import {
   Color3,
-  Color4,
-  ColorCurves,
-  DefaultRenderingPipeline,
-  DirectionalLight,
-  HemisphericLight,
-  ImageProcessingConfiguration,
   Matrix,
   Mesh,
   Quaternion,
@@ -19,7 +13,25 @@ import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import type { GraphicsQuality, ObstacleCollider } from '../types/game';
+import type { ActiveEnvironment } from './EnvironmentManager';
+import { createSharedEnvironmentRig } from './SharedEnvironmentRig';
+import { buildParkTreesAndShrubs } from './VegetationGenerator';
+import type { GraphicsQuality, ObstacleCollider, TrackSample } from '../types/game';
+
+function evaluateCityGroundHeight(
+  closestSample: TrackSample,
+  absLat: number,
+  halfW: number,
+): number {
+  const roadY = closestSample.position.y;
+  const flatCityY = 0.14;
+  if (absLat <= halfW + 1.2) {
+    return roadY - 0.12;
+  }
+  const t = Math.min(1, (absLat - (halfW + 1.2)) / 12.0);
+  const smooth = t * t * (3 - 2 * t);
+  return (roadY + 0.14) * (1 - smooth) + flatCityY * smooth;
+}
 
 export class CityEnvironmentManager {
   public buildEnvironment(
@@ -28,7 +40,7 @@ export class CityEnvironmentManager {
     assets: AssetManager,
     isSoftwareGl: boolean,
     quality: GraphicsQuality,
-  ): { env: any; shadowGenerator: ShadowGenerator | null } {
+  ): { env: ActiveEnvironment; shadowGenerator: ShadowGenerator | null } {
     const root = new TransformNode('cityEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
     const colliders: ObstacleCollider[] = [];
@@ -36,64 +48,14 @@ export class CityEnvironmentManager {
     const sunDirFromSky = new Vector3(-0.35, -0.82, -0.45).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('city', sunDirToSky);
-    const baseSunIntensity = 2.55;
 
-    const sunLight = new DirectionalLight('citySunLight', sunDirFromSky, scene);
-    sunLight.position = new Vector3(80, 150, 80);
-    sunLight.diffuse = new Color3(1.0, 0.93, 0.82);
-    sunLight.specular = new Color3(1.0, 0.96, 0.9);
-    sunLight.intensity = baseSunIntensity;
-
-    const hemiLight = new HemisphericLight('cityHemiLight', new Vector3(0, 1, 0), scene);
-    hemiLight.diffuse = new Color3(0.58, 0.72, 0.88);
-    hemiLight.groundColor = new Color3(0.20, 0.22, 0.24);
-    hemiLight.intensity = 0.68;
-
-    scene.clearColor = new Color4(0.68, 0.76, 0.84, 1.0);
-    scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogStart = 125.0;
-    scene.fogEnd = 360.0;
-    scene.fogColor = new Color3(0.68, 0.77, 0.84);
-
-    const useShadows = !isSoftwareGl && quality !== 'low';
-    let shadowGenerator: ShadowGenerator | null = null;
-    if (useShadows) {
-      const res = quality === 'ultra' || quality === 'high' ? 4096 : 2048;
-      shadowGenerator = new ShadowGenerator(res, sunLight);
-      shadowGenerator.usePercentageCloserFiltering = true;
-      shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_HIGH;
-      shadowGenerator.bias = 0.0006;
-      sunLight.shadowMaxZ = 260;
-    }
-
-    const imgCfg = scene.imageProcessingConfiguration;
-    imgCfg.toneMappingEnabled = true;
-    imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    imgCfg.exposure = 1.02;
-    imgCfg.contrast = 1.12;
-
-    const curves = new ColorCurves();
-    curves.highlightsHue = 32;
-    curves.highlightsDensity = 10;
-    curves.highlightsSaturation = 14;
-    curves.shadowsHue = 215;
-    curves.shadowsDensity = 12;
-    imgCfg.colorCurves = curves;
-    imgCfg.colorCurvesEnabled = true;
-
-    let pipeline: DefaultRenderingPipeline | null = null;
-    if (!isSoftwareGl && quality !== 'low') {
-      pipeline = new DefaultRenderingPipeline('cityPipeline', true, scene, scene.cameras);
-      pipeline.samples = quality === 'ultra' ? 4 : 2;
-      pipeline.fxaaEnabled = true;
-      if (quality === 'high' || quality === 'ultra') {
-        pipeline.bloomEnabled = true;
-        pipeline.bloomThreshold = 0.94;
-        pipeline.bloomWeight = 0.08;
-        pipeline.sharpenEnabled = true;
-        pipeline.sharpen.edgeAmount = 0.25;
-      }
-    }
+    const rig = createSharedEnvironmentRig(scene, {
+      preset: 'city',
+      sunDirFromSky,
+      quality,
+      isSoftwareGl,
+    });
+    const shadowGenerator = rig.shadowGenerator;
 
     const minX = -190;
     const maxX = 220;
@@ -116,14 +78,7 @@ export class CityEnvironmentManager {
         const closest = track.findClosestSample(x, z);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
-        const roadY = closest.sample.position.y;
-        const flatCityY = 0.14;
-        let y = roadY - 0.12;
-        if (absLat > halfW + 1.2) {
-          const t = Math.min(1, (absLat - (halfW + 1.2)) / 12.0);
-          const smooth = t * t * (3 - 2 * t);
-          y = (roadY + 0.14) * (1 - smooth) + flatCityY * smooth;
-        }
+        const y = evaluateCityGroundHeight(closest.sample, absLat, halfW);
 
         positions.push(x, y, z);
         uvs.push(vx * 54, vz * 54);
@@ -135,11 +90,6 @@ export class CityEnvironmentManager {
           r = 0.24;
           g = 0.26;
           b = 0.29;
-        } else if (absLat > halfW + 14.0) {
-          const blk = (Math.floor(x / 20) + Math.floor(z / 20)) % 2 === 0 ? 0.95 : 1.03;
-          r *= blk;
-          g *= blk;
-          b *= blk;
         }
         colors.push(r, g, b, 1.0);
       }
@@ -221,28 +171,52 @@ export class CityEnvironmentManager {
       metallic: 0.0,
     });
 
-    // Skyline Buildings & Streetlamps batched via ThinInstances from ProceduralGeometryLibrary
+    // Skyline Buildings on orthogonal city block grid & Streetlamps batched via ThinInstances
     const towerMats: Matrix[] = [];
     const podiumMats: Matrix[] = [];
     const crownMats: Matrix[] = [];
-    for (let b = 0; b < 32; b++) {
-      const angle = (b / 32) * Math.PI * 2;
-      const radius = 108 + (b % 3) * 24;
-      const bx = Math.cos(angle) * radius;
-      const bz = Math.sin(angle) * radius;
-      const bH = 26 + ((b * 17) % 40);
-      const sx = 0.85 + (b % 4) * 0.22;
-      const sz = 0.85 + ((b + 1) % 4) * 0.22;
+    const gridMinX = Math.floor((track.bounds.minX - 96) / 34) * 34;
+    const gridMaxX = Math.ceil((track.bounds.maxX + 96) / 34) * 34;
+    const gridMinZ = Math.floor((track.bounds.minZ - 96) / 34) * 34;
+    const gridMaxZ = Math.ceil((track.bounds.maxZ + 96) / 34) * 34;
 
-      podiumMats.push(Matrix.Compose(new Vector3(sx, 1, sz), Quaternion.Identity(), new Vector3(bx, 2.75, bz)));
-      towerMats.push(Matrix.Compose(new Vector3(sx, bH / 42, sz), Quaternion.Identity(), new Vector3(bx, bH * 0.5, bz)));
-      crownMats.push(
-        Matrix.Compose(
-          new Vector3(sx * 0.9, 0.7 + (b % 2) * 0.5, sz * 0.9),
-          Quaternion.Identity(),
-          new Vector3(bx, bH + 3.0, bz),
-        ),
-      );
+    let bIdx = 0;
+    for (let gx = gridMinX; gx <= gridMaxX; gx += 34) {
+      for (let gz = gridMinZ; gz <= gridMaxZ; gz += 34) {
+        // Leave clear central street avenues every 3rd grid line and keep outer city perimeter dense
+        const onPerimeter =
+          gx < track.bounds.minX - 18 ||
+          gx > track.bounds.maxX + 18 ||
+          gz < track.bounds.minZ - 18 ||
+          gz > track.bounds.maxZ + 18;
+        const closest = track.findClosestSample(gx, gz);
+        const absLat = Math.abs(closest.lateralOffset);
+        const halfW = closest.sample.width * 0.5;
+        if (absLat < halfW + 19.0) continue;
+        if (!onPerimeter && absLat < halfW + 26.0) continue;
+
+        const hash = Math.abs(Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453) % 1;
+        if (!onPerimeter && hash < 0.45) continue;
+
+        const bx = gx + (hash - 0.5) * 4.0;
+        const bz = gz + (((hash * 7.3) % 1) - 0.5) * 4.0;
+        const bH = onPerimeter ? 30 + ((bIdx * 17) % 44) : 18 + ((bIdx * 13) % 24);
+        const sx = 0.9 + (bIdx % 3) * 0.24;
+        const sz = 0.9 + ((bIdx + 1) % 3) * 0.24;
+        const rotY = (bIdx % 2) * (Math.PI * 0.5);
+        const qRot = Quaternion.RotationYawPitchRoll(rotY, 0, 0);
+
+        podiumMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qRot, new Vector3(bx, 2.75, bz)));
+        towerMats.push(Matrix.Compose(new Vector3(sx, bH / 42, sz), qRot, new Vector3(bx, bH * 0.5, bz)));
+        crownMats.push(
+          Matrix.Compose(
+            new Vector3(sx * 0.88, 0.7 + (bIdx % 2) * 0.5, sz * 0.88),
+            qRot,
+            new Vector3(bx, bH + 3.0, bz),
+          ),
+        );
+        bIdx++;
+      }
     }
 
     const poleMats: Matrix[] = [];
@@ -290,6 +264,29 @@ export class CityEnvironmentManager {
     addBatch('struct:cityLampPole', 'cityLampPoles_batch', lampMetalMat, poleMats, false);
     addBatch('struct:cityLampBulb', 'cityLampBulbs_batch', lampGlowMat, bulbMats, false);
 
+    const parkFoliage = buildParkTreesAndShrubs(
+      track,
+      scene,
+      assets,
+      shadowGenerator,
+      renderQuality,
+      isSoftwareGl,
+      sharedWind,
+      sharedCloudShadow,
+      {
+        preset: 'city',
+        seed: 6613,
+        treeCount: 28,
+        shrubCount: 36,
+        minRoadClearance: 6.2,
+        maxRoadDistance: 22,
+        maxArenaRadius: 94,
+        evaluateGroundY: (_x, _z, closestSample, absLat, halfW) =>
+          evaluateCityGroundHeight(closestSample, absLat, halfW),
+      },
+    );
+    colliders.push(...parkFoliage.colliders);
+
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
@@ -311,26 +308,24 @@ export class CityEnvironmentManager {
       sharedCloudShadow,
     );
 
-    const env = {
+    const env: ActiveEnvironment = {
       colliders,
       startLights: trackVisuals.startLights,
       effects,
-      update: (dt: number, elapsedSec: number, focusPos: Vector3, cameraPos: Vector3, vehicles: any) => {
+      update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
-        sunLight.intensity = baseSunIntensity * (0.94 + 0.06 * res.cloudShadow);
-        if (useShadows) {
-          sunLight.position.set(focusPos.x + 42, focusPos.y + 84, focusPos.z + 44);
-        }
+        rig.update(focusPos, res.cloudShadow);
         return { wind: res.wind, splashes: res.splashes };
       },
+      setGarageDepthOfField: rig.setGarageDepthOfField,
+      registerWaterReflectors: (reflectorMeshes) => effects.registerWaterReflectors(reflectorMeshes),
+      unregisterWaterReflectors: (reflectorMeshes) => effects.unregisterWaterReflectors(reflectorMeshes),
       dispose: () => {
         effects.dispose();
+        parkFoliage.dispose();
         trackVisuals.dispose();
         meshes.forEach((m) => m.dispose());
-        pipeline?.dispose();
-        shadowGenerator?.dispose();
-        sunLight.dispose();
-        hemiLight.dispose();
+        rig.dispose();
         root.dispose();
       },
     };

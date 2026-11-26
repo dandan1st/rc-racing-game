@@ -1,11 +1,5 @@
 import {
   Color3,
-  Color4,
-  ColorCurves,
-  DefaultRenderingPipeline,
-  DirectionalLight,
-  HemisphericLight,
-  ImageProcessingConfiguration,
   Matrix,
   Mesh,
   Quaternion,
@@ -19,6 +13,10 @@ import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
+import type { ActiveEnvironment } from './EnvironmentManager';
+import { createSharedEnvironmentRig } from './SharedEnvironmentRig';
+import { evaluateSchoolTerrainHeight } from './TerrainGenerator';
+import { buildParkTreesAndShrubs } from './VegetationGenerator';
 import type { GraphicsQuality, ObstacleCollider } from '../types/game';
 
 function hash2School(ix: number, iz: number): number {
@@ -47,7 +45,7 @@ export class SchoolEnvironmentManager {
     assets: AssetManager,
     isSoftwareGl: boolean,
     quality: GraphicsQuality,
-  ): { env: any; shadowGenerator: ShadowGenerator | null } {
+  ): { env: ActiveEnvironment; shadowGenerator: ShadowGenerator | null } {
     const root = new TransformNode('schoolEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
     const colliders: ObstacleCollider[] = [];
@@ -55,64 +53,14 @@ export class SchoolEnvironmentManager {
     const sunDirFromSky = new Vector3(-0.4, -0.76, -0.5).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     assets.setAtmospherePreset('school', sunDirToSky);
-    const baseSunIntensity = 2.5;
 
-    const sunLight = new DirectionalLight('schoolSunLight', sunDirFromSky, scene);
-    sunLight.position = new Vector3(85, 140, 90);
-    sunLight.diffuse = new Color3(1.0, 0.95, 0.85);
-    sunLight.specular = new Color3(1.0, 0.97, 0.91);
-    sunLight.intensity = baseSunIntensity;
-
-    const hemiLight = new HemisphericLight('schoolHemiLight', new Vector3(0, 1, 0), scene);
-    hemiLight.diffuse = new Color3(0.62, 0.76, 0.90);
-    hemiLight.groundColor = new Color3(0.22, 0.28, 0.19);
-    hemiLight.intensity = 0.66;
-
-    scene.clearColor = new Color4(0.70, 0.80, 0.88, 1.0);
-    scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogStart = 125.0;
-    scene.fogEnd = 370.0;
-    scene.fogColor = new Color3(0.71, 0.80, 0.87);
-
-    const useShadows = !isSoftwareGl && quality !== 'low';
-    let shadowGenerator: ShadowGenerator | null = null;
-    if (useShadows) {
-      const res = quality === 'ultra' || quality === 'high' ? 4096 : 2048;
-      shadowGenerator = new ShadowGenerator(res, sunLight);
-      shadowGenerator.usePercentageCloserFiltering = true;
-      shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_HIGH;
-      shadowGenerator.bias = 0.0006;
-      sunLight.shadowMaxZ = 260;
-    }
-
-    const imgCfg = scene.imageProcessingConfiguration;
-    imgCfg.toneMappingEnabled = true;
-    imgCfg.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    imgCfg.exposure = 1.02;
-    imgCfg.contrast = 1.1;
-
-    const curves = new ColorCurves();
-    curves.highlightsHue = 35;
-    curves.highlightsDensity = 10;
-    curves.highlightsSaturation = 14;
-    curves.shadowsHue = 210;
-    curves.shadowsDensity = 10;
-    imgCfg.colorCurves = curves;
-    imgCfg.colorCurvesEnabled = true;
-
-    let pipeline: DefaultRenderingPipeline | null = null;
-    if (!isSoftwareGl && quality !== 'low') {
-      pipeline = new DefaultRenderingPipeline('schoolPipeline', true, scene, scene.cameras);
-      pipeline.samples = quality === 'ultra' ? 4 : 2;
-      pipeline.fxaaEnabled = true;
-      if (quality === 'high' || quality === 'ultra') {
-        pipeline.bloomEnabled = true;
-        pipeline.bloomThreshold = 0.94;
-        pipeline.bloomWeight = 0.08;
-        pipeline.sharpenEnabled = true;
-        pipeline.sharpen.edgeAmount = 0.24;
-      }
-    }
+    const rig = createSharedEnvironmentRig(scene, {
+      preset: 'school',
+      sunDirFromSky,
+      quality,
+      isSoftwareGl,
+    });
+    const shadowGenerator = rig.shadowGenerator;
 
     const minX = -180;
     const maxX = 200;
@@ -135,23 +83,16 @@ export class SchoolEnvironmentManager {
         const closest = track.findClosestSample(x, z);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
-        const roadY = closest.sample.position.y;
         const lawnNoise = fbmSchool(x * 0.045, z * 0.045);
 
-        let y = roadY - 0.12;
-        let r = 0.26 + (lawnNoise - 0.5) * 0.06;
-        let g = 0.42 + (lawnNoise - 0.5) * 0.08;
-        let b = 0.20 + (lawnNoise - 0.5) * 0.04;
+        const y = evaluateSchoolTerrainHeight(x, z, track, closest.sample, absLat, halfW);
+        let r = 0.62 + (lawnNoise - 0.5) * 0.12;
+        let g = 0.84 + (lawnNoise - 0.5) * 0.12;
+        let b = 0.54 + (lawnNoise - 0.5) * 0.08;
         if (absLat < halfW + 3.5) {
-          y = roadY - 0.06;
-          r = 0.58;
-          g = 0.60;
-          b = 0.62;
-        } else {
-          const t = Math.min(1, (absLat - (halfW + 3.5)) / 12.0);
-          const smooth = t * t * (3 - 2 * t);
-          const campusLawnY = 0.22 + (lawnNoise - 0.5) * 0.85;
-          y = roadY * (1 - smooth) + campusLawnY * smooth;
+          r = 0.76;
+          g = 0.78;
+          b = 0.80;
         }
 
         positions.push(x, y, z);
@@ -197,9 +138,9 @@ export class SchoolEnvironmentManager {
       quality: renderQuality,
       uScale: 64,
       vScale: 64,
-      roughness: 0.92,
-      metallic: 0.01,
-      dirtMode: 'urbanGround',
+      roughness: 0.90,
+      metallic: 0.0,
+      dirtMode: 'forestFloor',
       cloudShadow: sharedCloudShadow,
     });
     schoolGround.material = groundMat;
@@ -270,6 +211,29 @@ export class SchoolEnvironmentManager {
     addBatch('struct:campusCornice', 'campusCornices_batch', stoneTrimMat, corniceMats, false);
     addBatch('struct:campusHippedRoof', 'campusRoofs_batch', roofMat, roofMats, true);
 
+    const parkFoliage = buildParkTreesAndShrubs(
+      track,
+      scene,
+      assets,
+      shadowGenerator,
+      renderQuality,
+      isSoftwareGl,
+      sharedWind,
+      sharedCloudShadow,
+      {
+        preset: 'school',
+        seed: 8821,
+        treeCount: 38,
+        shrubCount: 48,
+        minRoadClearance: 5.5,
+        maxRoadDistance: 24,
+        maxArenaRadius: 94,
+        evaluateGroundY: (x, z, closestSample, absLat, halfW) =>
+          evaluateSchoolTerrainHeight(x, z, track, closestSample, absLat, halfW),
+      },
+    );
+    colliders.push(...parkFoliage.colliders);
+
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
@@ -291,26 +255,24 @@ export class SchoolEnvironmentManager {
       sharedCloudShadow,
     );
 
-    const env = {
+    const env: ActiveEnvironment = {
       colliders,
       startLights: trackVisuals.startLights,
       effects,
-      update: (dt: number, elapsedSec: number, focusPos: Vector3, cameraPos: Vector3, vehicles: any) => {
+      update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
-        sunLight.intensity = baseSunIntensity * (0.94 + 0.06 * res.cloudShadow);
-        if (useShadows) {
-          sunLight.position.set(focusPos.x + 42, focusPos.y + 82, focusPos.z + 45);
-        }
+        rig.update(focusPos, res.cloudShadow);
         return { wind: res.wind, splashes: res.splashes };
       },
+      setGarageDepthOfField: rig.setGarageDepthOfField,
+      registerWaterReflectors: (reflectorMeshes) => effects.registerWaterReflectors(reflectorMeshes),
+      unregisterWaterReflectors: (reflectorMeshes) => effects.unregisterWaterReflectors(reflectorMeshes),
       dispose: () => {
         effects.dispose();
+        parkFoliage.dispose();
         trackVisuals.dispose();
         meshes.forEach((m) => m.dispose());
-        pipeline?.dispose();
-        shadowGenerator?.dispose();
-        sunLight.dispose();
-        hemiLight.dispose();
+        rig.dispose();
         root.dispose();
       },
     };

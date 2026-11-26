@@ -139,8 +139,10 @@ export interface VehiclePhysicsState {
   position: Vec3;
   velocity: Vec3;
   yaw: number; // radians, 0 = +Z, +PI/2 = +X
-  pitch: number; // radians, positive = nose up
-  roll: number; // radians, positive = lean right
+  pitch: number; // radians, suspension squat/dive & mid-air pitch (positive = nose up)
+  roll: number; // radians, suspension cornering lean (positive = lean right)
+  terrainPitch: number; // radians, terrain slope pitch under wheelbase
+  terrainRoll: number; // radians, terrain bank roll across track width
   angularVelocityYaw: number;
   steerAngle: number;
   wheelSpin: number;
@@ -148,6 +150,9 @@ export interface VehiclePhysicsState {
   grounded: boolean;
   airborneTime: number;
   landingImpact: number; // transient impulse 0..1 for effects/audio
+  wallImpact: number; // transient impulse 0..1 when hitting track walls/guardrails
+  obstacleImpact: number; // transient impulse 0..1 when hitting trees/rocks/posts/logs
+  obstacleImpactKind?: ObstacleCollider['kind'];
   speed: number; // scalar forward/total speed
   forwardSpeed: number;
   lateralSpeed: number;

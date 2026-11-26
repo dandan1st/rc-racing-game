@@ -20,6 +20,7 @@ export interface BuiltTrackVisuals {
   root: TransformNode;
   startLights: PBRMaterial[];
   flagMeshes: Mesh[];
+  bridgeMeshes: Mesh[];
   dispose: () => void;
 }
 
@@ -39,6 +40,7 @@ function buildSurfaceRibbon(
   const positions: number[] = [];
   const indices: number[] = [];
   const uvs: number[] = [];
+  const uvs2: number[] = [];
 
   const count = endIdx - startIdx + 1;
   const cols = 13;
@@ -57,7 +59,7 @@ function buildSurfaceRibbon(
         ? 1.0 + Math.sin(s.distance * 0.72 + latFactor * 5.3) * 0.065
         : 1.0;
       const lat = latFactor * halfW * edgeNoise;
-      const crown = s.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLat, 2.2)) * 0.075;
+      const crown = s.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLat, 2.2)) * 0.06;
       const shoulderApronDrop =
         isShoulder && !s.isBridge && absLat > 0.76
           ? -Math.pow((absLat - 0.76) / 0.24, 1.5) * 0.085
@@ -68,7 +70,8 @@ function buildSurfaceRibbon(
       const pz = s.position.z + s.right.z * lat + s.up.z * (yOffset + crown + shoulderApronDrop);
 
       positions.push(px, py, pz);
-      uvs.push(uNorm, vCoord);
+      uvs.push(lat * 0.26, vCoord);
+      uvs2.push(uNorm, vCoord);
     }
   }
 
@@ -92,6 +95,7 @@ function buildSurfaceRibbon(
   vd.indices = indices;
   vd.normals = normals;
   vd.uvs = uvs;
+  vd.uvs2 = uvs2;
   vd.applyToMesh(mesh);
   mesh.material = mat;
   mesh.receiveShadows = true;
@@ -111,6 +115,7 @@ export function buildTrackVisuals(
   const localMaterials: PBRMaterial[] = [];
   const startLights: PBRMaterial[] = [];
   const flagMeshes: Mesh[] = [];
+  const bridgeMeshes: Mesh[] = [];
   const cs = cloudShadow ?? assets.sharedCloudShadow;
 
   const registerMesh = (m: Mesh, castShadow = false) => {
@@ -163,9 +168,7 @@ export function buildTrackVisuals(
     dirtMode: isPavedTrack ? 'concrete' : 'shoulder',
     cloudShadow: cs,
   });
-  if (!isPavedTrack) {
-    shoulderMat.needDepthPrePass = false;
-  }
+  shoulderMat.needDepthPrePass = true;
 
   const timberDarkMat = assets.getMaterialPreset('wood', {
     variant: 'timberDark',
@@ -231,7 +234,7 @@ export function buildTrackVisuals(
       shoulderMat,
       1.42,
       0.011,
-      0.24,
+      0.26,
       true,
     ),
   );
@@ -264,6 +267,9 @@ export function buildTrackVisuals(
         0.26,
       );
       registerMesh(ribbon);
+      if (prevSurf === 'wood') {
+        bridgeMeshes.push(ribbon);
+      }
       runStart = i;
     }
   }
@@ -275,8 +281,8 @@ export function buildTrackVisuals(
     mat: PBRMaterial,
     transforms: Matrix[],
     castShadow = false,
-  ) => {
-    if (transforms.length === 0) return;
+  ): Mesh | null => {
+    if (transforms.length === 0) return null;
     const proto = assets.getGeometry(geomId, { quality });
     const batch = assets.geometryLibrary.createInstanceMesh(
       proto,
@@ -287,6 +293,7 @@ export function buildTrackVisuals(
       { castShadow, shadowGenerator },
     );
     if (batch) meshes.push(batch);
+    return batch ?? null;
   };
 
   // 2. Elevated Wooden Bridge Deck Underside, Timber Guardrails & Support Pilings (Batched ThinInstances)
@@ -347,11 +354,14 @@ export function buildTrackVisuals(
     );
   }
 
-  emitThinBatch('struct:bridgePost', 'bridgePosts_batch', timberDarkMat, bPostMats, true);
-  emitThinBatch('struct:bridgePiling', 'bridgePilings_batch', timberDarkMat, bPilingMats, true);
-  emitThinBatch('struct:bridgeRail', 'bridgeRails_batch', rampTrimMat, bRailMats, true);
-  emitThinBatch('struct:bridgeCrossBrace', 'bridgeBraces_batch', timberDarkMat, bCrossMats, false);
-  emitThinBatch('struct:bridgeDeck', 'bridgeDecks_batch', timberDarkMat, bDeckMats, true);
+  const bPosts = emitThinBatch('struct:bridgePost', 'bridgePosts_batch', timberDarkMat, bPostMats, true);
+  const bPilings = emitThinBatch('struct:bridgePiling', 'bridgePilings_batch', timberDarkMat, bPilingMats, true);
+  const bRails = emitThinBatch('struct:bridgeRail', 'bridgeRails_batch', rampTrimMat, bRailMats, true);
+  const bBraces = emitThinBatch('struct:bridgeCrossBrace', 'bridgeBraces_batch', timberDarkMat, bCrossMats, false);
+  const bDecks = emitThinBatch('struct:bridgeDeck', 'bridgeDecks_batch', timberDarkMat, bDeckMats, true);
+  for (const bm of [bPosts, bPilings, bRails, bBraces, bDecks]) {
+    if (bm) bridgeMeshes.push(bm);
+  }
 
   // 3. Jump Ramp Timber Crib Support Walls & Safety Side Rails (Batched ThinInstances)
   const rSkirtMats: Matrix[] = [];
@@ -481,20 +491,39 @@ export function buildTrackVisuals(
   const startYaw = Math.atan2(startSample.tangent.x, startSample.tangent.z);
 
   const finishLine = registerMesh(
-    MeshBuilder.CreateGround('finishLine', { width: startSample.width, height: 2.6 }, scene),
+    MeshBuilder.CreateGround(
+      'finishLine',
+      { width: startSample.width, height: 2.6, subdivisions: 12, updatable: true },
+      scene,
+    ),
   );
+  // Conform finishLine vertices directly to the crowned road profile so edges never hover
+  const finishPos = finishLine.getVerticesData('position');
+  if (finishPos) {
+    const startHalfW = startSample.width * 0.5;
+    for (let i = 0; i < finishPos.length; i += 3) {
+      const lx = finishPos[i];
+      const absLatNorm = Math.min(1, Math.abs(lx) / Math.max(0.01, startHalfW));
+      const crownY = startSample.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLatNorm, 2.2)) * 0.06;
+      finishPos[i + 1] = 0.047 + crownY;
+    }
+    finishLine.updateVerticesData('position', finishPos);
+    finishLine.createNormals(false);
+  }
   finishLine.position.set(
     startSample.position.x,
-    startSample.position.y + 0.12,
+    startSample.position.y,
     startSample.position.z,
   );
   finishLine.rotation.y = startYaw;
+  finishLine.receiveShadows = true;
   const checkMat = assets.createPBRMaterial('checkLineMat', {
     albedoTex: assets.checkeredTex,
     roughness: 0.7,
     metallic: 0.02,
     cloudShadow: cs,
   });
+  checkMat.zOffset = -2;
   finishLine.material = checkMat;
 
   const gridMat = assets.createPBRMaterial('gridBoxMat', {
@@ -503,20 +532,25 @@ export function buildTrackVisuals(
     metallic: 0.0,
     cloudShadow: cs,
   });
+  gridMat.zOffset = -2;
   for (let g = 0; g < 4; g++) {
     const rowDist = track.wrapDistance(-4.5 - Math.floor(g / 2) * 3.8);
     const lat = (g % 2 === 0 ? -1 : 1) * 2.2;
     const gs = track.sampleAtDistance(rowDist);
+    const gsHalfW = gs.width * 0.5;
+    const absLatNorm = Math.min(1, Math.abs(lat) / Math.max(0.01, gsHalfW));
+    const crownY = gs.isBridge ? 0 : Math.max(0, 1.0 - Math.pow(absLatNorm, 2.2)) * 0.06;
     const box = registerMesh(
       MeshBuilder.CreatePlane(`gridSlot_${g}`, { width: 1.5, height: 2.2 }, scene),
     );
     box.rotation.x = Math.PI * 0.5;
     box.rotation.z = -Math.atan2(gs.tangent.x, gs.tangent.z);
     box.position.set(
-      gs.position.x + gs.flatRight.x * lat,
-      gs.position.y + 0.09,
-      gs.position.z + gs.flatRight.z * lat,
+      gs.position.x + gs.right.x * lat + gs.up.x * (0.047 + crownY),
+      gs.position.y + gs.right.y * lat + gs.up.y * (0.047 + crownY),
+      gs.position.z + gs.right.z * lat + gs.up.z * (0.047 + crownY),
     );
+    box.receiveShadows = true;
     box.material = gridMat;
   }
 
@@ -779,12 +813,24 @@ export function buildTrackVisuals(
     post.material = paddockMat;
   }
 
-  // 8. Trackside Racing Flags & Checkpoint Markers (poles batched via ThinInstances, fluttering pennants via shared proto)
+  // 8. Trackside Racing Flags & Checkpoint Markers (poles batched via ThinInstances, wind-fluttering cloth pennants)
   const flagMat = assets.createPBRMaterial('raceFlagMat', {
     color: new Color3(0.95, 0.46, 0.08),
     roughness: 0.62,
     metallic: 0.02,
+    backFaceCulling: false,
     cloudShadow: cs,
+    wind: assets.sharedWind,
+    windConfig: { swayAmplitude: 0.42, heightOrigin: -0.35, flutterFreq: 7.4 },
+  });
+  const flagRedMat = assets.createPBRMaterial('raceFlagRedMat', {
+    color: new Color3(0.86, 0.16, 0.13),
+    roughness: 0.62,
+    metallic: 0.02,
+    backFaceCulling: false,
+    cloudShadow: cs,
+    wind: assets.sharedWind,
+    windConfig: { swayAmplitude: 0.42, heightOrigin: -0.35, flutterFreq: 7.4 },
   });
   const poleMat = assets.getMaterialPreset('metal', {
     variant: 'flagPole',
@@ -807,13 +853,9 @@ export function buildTrackVisuals(
 
       const pennant = pennantProto.clone(`cpFlag_${idx}_${side}`, root, true)!;
       pennant.isVisible = true;
-      pennant.position.set(
-        px - cp.flatRight.x * side * 0.45,
-        py + 1.15,
-        pz - cp.flatRight.z * side * 0.45,
-      );
-      pennant.rotation.y = Math.atan2(cp.tangent.x, cp.tangent.z);
-      pennant.material = idx % 2 === 0 ? flagMat : curbRedMat;
+      pennant.position.set(px, py + 1.18, pz);
+      pennant.rotation.y = Math.atan2(cp.tangent.x, cp.tangent.z) + (side > 0 ? Math.PI : 0);
+      pennant.material = idx % 2 === 0 ? flagMat : flagRedMat;
       meshes.push(pennant);
       flagMeshes.push(pennant);
     }
@@ -824,6 +866,7 @@ export function buildTrackVisuals(
     root,
     startLights,
     flagMeshes,
+    bridgeMeshes,
     dispose: () => {
       meshes.forEach((m) => m.dispose());
       localMaterials.forEach((m) => m.dispose());

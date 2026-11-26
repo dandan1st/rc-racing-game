@@ -1,4 +1,5 @@
 import { Scene, TargetCamera, Vector3 } from '@babylonjs/core';
+import { evaluateForestTerrainHeight } from '../environments/TerrainGenerator';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { CameraMode, VehiclePhysicsState } from '../types/game';
 
@@ -8,6 +9,33 @@ function clamp(v: number, min: number, max: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+export function computeChaseCameraGroundHeight(
+  track: GeneratedTrack,
+  x: number,
+  z: number,
+  hintDistance: number,
+): number {
+  const surfInfo = track.getSurfaceInfo(x, z, hintDistance);
+  if (track.definition.environmentId === 'forest' && !surfInfo.onTrack && !surfInfo.onBridge) {
+    const absLat = Math.abs(surfInfo.lateralOffset);
+    const halfW = surfInfo.sample.width * 0.5;
+    const forestY = evaluateForestTerrainHeight(x, z, track, surfInfo.sample, absLat, halfW);
+    return Math.max(surfInfo.height, forestY);
+  }
+  return surfInfo.height;
+}
+
+export function computeChaseCameraFov(mode: CameraMode, speedNorm: number): number {
+  const t = clamp(speedNorm, 0, 1);
+  if (mode === 'close') {
+    return 0.84 + t * 0.16;
+  }
+  if (mode === 'cinematic') {
+    return 0.76 + t * 0.14;
+  }
+  return 0.80 + t * 0.18;
 }
 
 export class RacingCamera {
@@ -140,7 +168,6 @@ export class RacingCamera {
     let distBack = 5.2;
     let heightUp = 1.85;
     let lookAhead = 5.2;
-    let baseFov = 0.8;
     let posDamp = 10.5;
     let targetDamp = 14.0;
 
@@ -148,21 +175,19 @@ export class RacingCamera {
       distBack = 3.55;
       heightUp = 1.32;
       lookAhead = 6.0;
-      baseFov = 0.85;
       posDamp = 14.0;
       targetDamp = 18.0;
     } else if (this.mode === 'cinematic') {
       distBack = 8.4;
       heightUp = 4.2;
       lookAhead = 5.6;
-      baseFov = 0.74;
       posDamp = 6.5;
       targetDamp = 9.0;
     }
 
     const speedNorm = clamp(vehicle.speed / vehicle.spec.maxSpeed, 0, 1.1);
     const dynamicDist = distBack + speedNorm * 0.85;
-    const dynamicFov = baseFov + speedNorm * 0.14;
+    const dynamicFov = computeChaseCameraFov(this.mode, speedNorm);
 
     const fwdX = Math.sin(vehicle.yaw);
     const fwdZ = Math.cos(vehicle.yaw);
@@ -181,10 +206,10 @@ export class RacingCamera {
 
     const desiredX = vehicle.position.x - dirX * dynamicDist;
     const desiredZ = vehicle.position.z - dirZ * dynamicDist;
-    let desiredY = vehicle.position.y + heightUp - vehicle.pitch * 1.1;
+    let desiredY = vehicle.position.y + heightUp - (vehicle.pitch + vehicle.terrainPitch) * 1.1;
 
-    // Prevent camera from dipping under surrounding terrain or bridge
-    const groundAtCam = track.getSurfaceInfo(desiredX, desiredZ, vehicle.trackDistance).height;
+    // Prevent camera from dipping under surrounding terrain, FBM ridges, or bridge
+    const groundAtCam = computeChaseCameraGroundHeight(track, desiredX, desiredZ, vehicle.trackDistance);
     desiredY = Math.max(desiredY, groundAtCam + 0.95);
 
     const desiredPos = new Vector3(desiredX, desiredY, desiredZ);

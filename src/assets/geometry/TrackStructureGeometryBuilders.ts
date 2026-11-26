@@ -1,6 +1,7 @@
 import {
   Mesh,
   MeshBuilder,
+  Quaternion,
   Scene,
   Vector3,
   VertexBuffer,
@@ -123,14 +124,98 @@ export function createSponsorBoardPrototype(name: string, scene: Scene): Mesh {
   return board;
 }
 
+function buildTrussBar(
+  name: string,
+  a: Vector3,
+  b: Vector3,
+  thickness: number,
+  scene: Scene,
+): Mesh {
+  const dir = b.subtract(a);
+  const len = dir.length();
+  const bar = MeshBuilder.CreateBox(name, { width: thickness, height: len, depth: thickness }, scene);
+  bar.position.copyFrom(a).addInPlace(b).scaleInPlace(0.5);
+  if (len > 1e-4) {
+    dir.scaleInPlace(1 / len);
+    const q = Quaternion.Identity();
+    if (Vector3.Dot(Vector3.Up(), dir) < -0.9999) {
+      Quaternion.RotationAxisToRef(Vector3.Right(), Math.PI, q);
+    } else {
+      Quaternion.FromUnitVectorsToRef(Vector3.Up(), dir, q);
+    }
+    bar.rotationQuaternion = q;
+  }
+  return bar;
+}
+
 export function createGantryPillarPrototype(
   name: string,
   scene: Scene,
   height = 4.7,
 ): Mesh {
-  const mesh = MeshBuilder.CreateBox(name, { width: 0.5, height, depth: 0.5 }, scene);
-  mesh.isVisible = false;
-  return mesh;
+  const parts: Mesh[] = [];
+  const hw = 0.22;
+  const hd = 0.22;
+  const halfH = height * 0.5;
+  const chordThick = 0.068;
+  const braceThick = 0.036;
+
+  // 4 vertical corner angle chords
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const chord = MeshBuilder.CreateBox(
+        `${name}_c_${sx}_${sz}`,
+        { width: chordThick, height, depth: chordThick },
+        scene,
+      );
+      chord.position.set(sx * hw, 0, sz * hd);
+      parts.push(chord);
+    }
+  }
+
+  // Horizontal frames & diagonal X/Z bracing across 5 bays
+  const bays = 5;
+  for (let i = 0; i <= bays; i++) {
+    const y = -halfH + (i / bays) * height;
+    for (const sz of [-1, 1]) {
+      const tieX = MeshBuilder.CreateBox(
+        `${name}_tx_${i}_${sz}`,
+        { width: hw * 2, height: braceThick, depth: braceThick },
+        scene,
+      );
+      tieX.position.set(0, y, sz * hd);
+      parts.push(tieX);
+    }
+    for (const sx of [-1, 1]) {
+      const tieZ = MeshBuilder.CreateBox(
+        `${name}_tz_${i}_${sx}`,
+        { width: braceThick, height: braceThick, depth: hd * 2 },
+        scene,
+      );
+      tieZ.position.set(sx * hw, y, 0);
+      parts.push(tieZ);
+    }
+
+    if (i < bays) {
+      const yNext = -halfH + ((i + 1) / bays) * height;
+      const flip = i % 2 === 0;
+      for (const sz of [-1, 1]) {
+        const xA = flip ? -hw : hw;
+        const xB = -xA;
+        parts.push(buildTrussBar(`${name}_dx_${i}_${sz}`, new Vector3(xA, y, sz * hd), new Vector3(xB, yNext, sz * hd), braceThick, scene));
+      }
+      for (const sx of [-1, 1]) {
+        const zA = flip ? -hd : hd;
+        const zB = -zA;
+        parts.push(buildTrussBar(`${name}_dz_${i}_${sx}`, new Vector3(sx * hw, y, zA), new Vector3(sx * hw, yNext, zB), braceThick, scene));
+      }
+    }
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+  merged.name = name;
+  merged.isVisible = false;
+  return merged;
 }
 
 export function createGantryHeaderPrototype(
@@ -138,9 +223,66 @@ export function createGantryHeaderPrototype(
   scene: Scene,
   width = 10.6,
 ): Mesh {
-  const mesh = MeshBuilder.CreateBox(name, { width, height: 1.25, depth: 0.45 }, scene);
-  mesh.isVisible = false;
-  return mesh;
+  const parts: Mesh[] = [];
+  const hw = width * 0.5;
+  const hh = 0.59;
+  const hd = 0.2;
+  const chordThick = 0.064;
+  const braceThick = 0.036;
+
+  // 4 longitudinal top/bottom chords
+  for (const sy of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const chord = MeshBuilder.CreateBox(
+        `${name}_lc_${sy}_${sz}`,
+        { width, height: chordThick, depth: chordThick },
+        scene,
+      );
+      chord.position.set(0, sy * hh, sz * hd);
+      parts.push(chord);
+    }
+  }
+
+  // Warren truss vertical posts & diagonal bracing across span
+  const bays = Math.max(8, Math.round(width / 1.15));
+  for (let i = 0; i <= bays; i++) {
+    const x = -hw + (i / bays) * width;
+    for (const sz of [-1, 1]) {
+      const post = MeshBuilder.CreateBox(
+        `${name}_vp_${i}_${sz}`,
+        { width: braceThick, height: hh * 2, depth: braceThick },
+        scene,
+      );
+      post.position.set(x, 0, sz * hd);
+      parts.push(post);
+    }
+    for (const sy of [-1, 1]) {
+      const cross = MeshBuilder.CreateBox(
+        `${name}_cz_${i}_${sy}`,
+        { width: braceThick, height: braceThick, depth: hd * 2 },
+        scene,
+      );
+      cross.position.set(x, sy * hh, 0);
+      parts.push(cross);
+    }
+
+    if (i < bays) {
+      const xNext = -hw + ((i + 1) / bays) * width;
+      const yA = i % 2 === 0 ? -hh : hh;
+      const yB = -yA;
+      for (const sz of [-1, 1]) {
+        parts.push(buildTrussBar(`${name}_wd_${i}_${sz}`, new Vector3(x, yA, sz * hd), new Vector3(xNext, yB, sz * hd), braceThick, scene));
+      }
+      const zA = i % 2 === 0 ? -hd : hd;
+      const zB = -zA;
+      parts.push(buildTrussBar(`${name}_wt_${i}`, new Vector3(x, hh, zA), new Vector3(xNext, hh, zB), braceThick, scene));
+    }
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+  merged.name = name;
+  merged.isVisible = false;
+  return merged;
 }
 
 export function createGantryFootingPrototype(name: string, scene: Scene): Mesh {
@@ -165,7 +307,49 @@ export function createFlagPolePrototype(
 }
 
 export function createFlagPennantPrototype(name: string, scene: Scene): Mesh {
-  const mesh = MeshBuilder.CreateBox(name, { width: 0.85, height: 0.52, depth: 0.04 }, scene);
+  // Subdivided double-sided cloth ribbon anchored at x = 0 (pole) tapering to trailing tip at x = 0.90
+  const cols = 10;
+  const rows = 4;
+  const length = 0.90;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows;
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols;
+      const x = u * length;
+      const halfH = 0.27 * (1.0 - u * 0.56);
+      const sagY = -u * u * 0.04;
+      const y = (v - 0.5) * 2.0 * halfH + sagY;
+      const z = Math.sin(u * Math.PI * 2.4) * 0.028 * u;
+      positions.push(x, y, z);
+      uvs.push(u, v);
+    }
+  }
+
+  const stride = cols + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i0 = r * stride + c;
+      const i1 = i0 + 1;
+      const i2 = i0 + stride;
+      const i3 = i2 + 1;
+      indices.push(i0, i1, i2);
+      indices.push(i1, i3, i2);
+    }
+  }
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.indices = indices;
+  vd.applyToMesh(mesh);
   mesh.isVisible = false;
   return mesh;
 }

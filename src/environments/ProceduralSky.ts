@@ -97,6 +97,12 @@ float hgPhase(float cosTheta, float g) {
   return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
 }
 
+vec3 acesToneMap(vec3 x) {
+  vec3 a = x * (2.51 * x + 0.03);
+  vec3 b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, 0.0, 1.0);
+}
+
 void main() {
   vec3 dir = normalize(vLocalDir);
   vec3 sunDir = normalize(uSunDir);
@@ -140,6 +146,7 @@ void main() {
   float hazeBand = exp(-abs(h) * 18.0);
   col = mix(col, mix(uHazeColor, uSunTint * 0.98, sunHorizFactor * 0.18), hazeBand * 0.58);
 
+  col = acesToneMap(col * 1.02);
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -318,6 +325,7 @@ void main() {
   float hazeMix = smoothstep(0.012, 0.16, dir.y);
   vec3 horizonTint = mix(uHazeColor, uSunTint * 0.98, pow(max(sunDot, 0.0), 4.0) * 0.24);
   combinedCol = mix(horizonTint, combinedCol, hazeMix);
+  combinedCol = clamp((combinedCol * (2.51 * combinedCol + 0.03)) / (combinedCol * (2.43 * combinedCol + 0.59) + 0.14), 0.0, 1.0);
 
   gl_FragColor = vec4(combinedCol, totalAlpha);
 }

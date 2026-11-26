@@ -1,5 +1,272 @@
 import type { WindSample } from '../environments/WindSystem';
-import type { SurfaceType, VehiclePhysicsState } from '../types/game';
+import type {
+  ObstacleCollider,
+  SurfaceType,
+  VehicleArchetypeId,
+  VehiclePhysicsState,
+} from '../types/game';
+
+export type AudioEnvironmentPreset = 'forest' | 'city' | 'school';
+export type CollisionAudioKind = 'car' | 'obstacle' | 'wall' | 'landing';
+
+export interface VehicleMotorAudioProfile {
+  archetype: VehicleArchetypeId;
+  baseHz: number;
+  speedHzSpan: number;
+  throttleHzBoost: number;
+  airRevBoostHz: number;
+  gearRatio: number;
+  escPwmBaseHz: number;
+  escPwmGain: number;
+  osc1Type: OscillatorType;
+  osc2Type: OscillatorType;
+  filterFreqBase: number;
+  filterFreqSpan: number;
+  filterQ: number;
+  baseGain: number;
+}
+
+export interface SurfaceAudioProfile {
+  surface: SurfaceType;
+  rollFilterType: BiquadFilterType;
+  rollBaseFreq: number;
+  rollSpeedSpan: number;
+  rollQ: number;
+  rollGain: number;
+  textureMode: 'none' | 'pebble' | 'squelch' | 'bubble' | 'rustle' | 'plank';
+  textureModHz: number;
+  textureModDepth: number;
+  slipMode: 'screech' | 'scatter' | 'splash' | 'swish' | 'rumble';
+  slipFreq: number;
+  slipQ: number;
+  slipGain: number;
+}
+
+const MOTOR_PROFILES: Record<VehicleArchetypeId, VehicleMotorAudioProfile> = {
+  // High-revving crisp 1:10 competition buggy: high KV whine + tight spur/pinion mesh
+  buggy: {
+    archetype: 'buggy',
+    baseHz: 118,
+    speedHzSpan: 345,
+    throttleHzBoost: 78,
+    airRevBoostHz: 175,
+    gearRatio: 2.02,
+    escPwmBaseHz: 1850,
+    escPwmGain: 0.014,
+    osc1Type: 'sawtooth',
+    osc2Type: 'triangle',
+    filterFreqBase: 320,
+    filterFreqSpan: 1750,
+    filterQ: 1.9,
+    baseGain: 0.044,
+  },
+  // Punchy stadium truggy: wider mid-range torque growl + slightly coarser gear ratio
+  truggy: {
+    archetype: 'truggy',
+    baseHz: 94,
+    speedHzSpan: 270,
+    throttleHzBoost: 64,
+    airRevBoostHz: 145,
+    gearRatio: 1.76,
+    escPwmBaseHz: 1480,
+    escPwmGain: 0.012,
+    osc1Type: 'sawtooth',
+    osc2Type: 'square',
+    filterFreqBase: 260,
+    filterFreqSpan: 1380,
+    filterQ: 1.5,
+    baseGain: 0.048,
+  },
+  // Clean touring/rally brushless: smooth turbine-like dual harmonic + crisp belt drive
+  rally: {
+    archetype: 'rally',
+    baseHz: 132,
+    speedHzSpan: 380,
+    throttleHzBoost: 85,
+    airRevBoostHz: 160,
+    gearRatio: 2.5,
+    escPwmBaseHz: 2150,
+    escPwmGain: 0.015,
+    osc1Type: 'triangle',
+    osc2Type: 'sawtooth',
+    filterFreqBase: 380,
+    filterFreqSpan: 1900,
+    filterQ: 2.15,
+    baseGain: 0.042,
+  },
+  // Heavy 4WD monster truck: low-end electric torquey hum + chunky drivetrain whine
+  monster: {
+    archetype: 'monster',
+    baseHz: 72,
+    speedHzSpan: 205,
+    throttleHzBoost: 52,
+    airRevBoostHz: 120,
+    gearRatio: 1.52,
+    escPwmBaseHz: 1180,
+    escPwmGain: 0.01,
+    osc1Type: 'square',
+    osc2Type: 'sawtooth',
+    filterFreqBase: 195,
+    filterFreqSpan: 1050,
+    filterQ: 1.25,
+    baseGain: 0.052,
+  },
+};
+
+const SURFACE_PROFILES: Record<SurfaceType, SurfaceAudioProfile> = {
+  // Grass: soft high-mid leafy swish/rustle with gentle fluttering modulation
+  grass: {
+    surface: 'grass',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 1650,
+    rollSpeedSpan: 1250,
+    rollQ: 0.72,
+    rollGain: 0.088,
+    textureMode: 'rustle',
+    textureModHz: 14,
+    textureModDepth: 520,
+    slipMode: 'swish',
+    slipFreq: 2150,
+    slipQ: 0.9,
+    slipGain: 0.125,
+  },
+  // Water / Puddle: bubbly liquid slosh & high splash hiss
+  puddle: {
+    surface: 'puddle',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 1450,
+    rollSpeedSpan: 1550,
+    rollQ: 1.45,
+    rollGain: 0.165,
+    textureMode: 'bubble',
+    textureModHz: 22,
+    textureModDepth: 780,
+    slipMode: 'splash',
+    slipFreq: 2450,
+    slipQ: 1.05,
+    slipGain: 0.21,
+  },
+  // Gravel / Stone: crisp high-Q crunchy pebble impacts & loose rock scatter
+  gravel: {
+    surface: 'gravel',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 1180,
+    rollSpeedSpan: 1120,
+    rollQ: 2.3,
+    rollGain: 0.105,
+    textureMode: 'pebble',
+    textureModHz: 32,
+    textureModDepth: 680,
+    slipMode: 'scatter',
+    slipFreq: 1920,
+    slipQ: 1.85,
+    slipGain: 0.165,
+  },
+  // Compacted Dirt: warm earthy rumble with moderate grit
+  dirt: {
+    surface: 'dirt',
+    rollFilterType: 'lowpass',
+    rollBaseFreq: 480,
+    rollSpeedSpan: 580,
+    rollQ: 0.95,
+    rollGain: 0.072,
+    textureMode: 'pebble',
+    textureModHz: 18,
+    textureModDepth: 280,
+    slipMode: 'rumble',
+    slipFreq: 980,
+    slipQ: 1.15,
+    slipGain: 0.135,
+  },
+  // Wet Mud: thick low-mid suction squelch & sticky tire slap
+  mud: {
+    surface: 'mud',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 390,
+    rollSpeedSpan: 440,
+    rollQ: 2.8,
+    rollGain: 0.115,
+    textureMode: 'squelch',
+    textureModHz: 9.5,
+    textureModDepth: 310,
+    slipMode: 'rumble',
+    slipFreq: 660,
+    slipQ: 2.1,
+    slipGain: 0.155,
+  },
+  // Wooden Bridge: hollow warm plank cadence & timber resonance
+  wood: {
+    surface: 'wood',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 310,
+    rollSpeedSpan: 340,
+    rollQ: 2.4,
+    rollGain: 0.082,
+    textureMode: 'plank',
+    textureModHz: 16,
+    textureModDepth: 160,
+    slipMode: 'rumble',
+    slipFreq: 780,
+    slipQ: 1.4,
+    slipGain: 0.11,
+  },
+  // Asphalt: quiet smooth rubber roll + resonant high-Q drift tire screech
+  asphalt: {
+    surface: 'asphalt',
+    rollFilterType: 'lowpass',
+    rollBaseFreq: 360,
+    rollSpeedSpan: 420,
+    rollQ: 0.6,
+    rollGain: 0.036,
+    textureMode: 'none',
+    textureModHz: 0,
+    textureModDepth: 0,
+    slipMode: 'screech',
+    slipFreq: 1580,
+    slipQ: 4.8,
+    slipGain: 0.155,
+  },
+  // Concrete / Stone paving: firmer bright tire hum + tight chirp on slip
+  concrete: {
+    surface: 'concrete',
+    rollFilterType: 'bandpass',
+    rollBaseFreq: 560,
+    rollSpeedSpan: 640,
+    rollQ: 0.85,
+    rollGain: 0.048,
+    textureMode: 'plank',
+    textureModHz: 11,
+    textureModDepth: 110,
+    slipMode: 'screech',
+    slipFreq: 1760,
+    slipQ: 4.2,
+    slipGain: 0.15,
+  },
+  // Loose Sand: airy wide sizzle & soft granular drag
+  sand: {
+    surface: 'sand',
+    rollFilterType: 'highpass',
+    rollBaseFreq: 1350,
+    rollSpeedSpan: 1100,
+    rollQ: 0.75,
+    rollGain: 0.092,
+    textureMode: 'rustle',
+    textureModHz: 20,
+    textureModDepth: 420,
+    slipMode: 'swish',
+    slipFreq: 1980,
+    slipQ: 0.85,
+    slipGain: 0.14,
+  },
+};
+
+export function getVehicleMotorAudioProfile(archetype: VehicleArchetypeId): VehicleMotorAudioProfile {
+  return MOTOR_PROFILES[archetype] ?? MOTOR_PROFILES.buggy;
+}
+
+export function getSurfaceAudioProfile(surface: SurfaceType): SurfaceAudioProfile {
+  return SURFACE_PROFILES[surface] ?? SURFACE_PROFILES.dirt;
+}
 
 /**
  * Pure spatial proximity curve for the running creek stream under the wooden bridge (x=140, z=125).
@@ -17,21 +284,37 @@ export function computeStreamAudioGain(x: number, z: number): number {
 export class AudioManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+
+  // Multi-layer electric motor synth (rotor fundamental + gear mesh + ESC PWM whine)
   private motorOsc1: OscillatorNode | null = null;
   private motorOsc2: OscillatorNode | null = null;
+  private motorEscOsc: OscillatorNode | null = null;
+  private motorEscGain: GainNode | null = null;
   private motorGain: GainNode | null = null;
   private motorFilter: BiquadFilterNode | null = null;
-  private slipGain: GainNode | null = null;
+  private currentMotorArchetype: VehicleArchetypeId | null = null;
+
+  // Material-specific rolling & slip channels
+  private rollFilter: BiquadFilterNode | null = null;
+  private rollGain: GainNode | null = null;
+  private rollTexLfo: OscillatorNode | null = null;
+  private rollTexLfoGain: GainNode | null = null;
   private slipFilter: BiquadFilterNode | null = null;
+  private slipGain: GainNode | null = null;
+  private lastSurface: SurfaceType | null = null;
 
   // Environmental Ambience Nodes
+  private envPreset: AudioEnvironmentPreset = 'forest';
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private leafRustleGain: GainNode | null = null;
   private leafRustleFilter: BiquadFilterNode | null = null;
   private streamGain: GainNode | null = null;
   private streamFilter: BiquadFilterNode | null = null;
+  private cityBedGain: GainNode | null = null;
+  private cityBedFilter: BiquadFilterNode | null = null;
 
+  private noiseBuffer: AudioBuffer | null = null;
   private volume = 0.65;
   private muted = false;
   private initialized = false;
@@ -60,7 +343,7 @@ export class AudioManager {
       master.connect(ctx.destination);
       this.masterGain = master;
 
-      // 1. Brushless RC Motor Synth (characteristic high-pitched whine + gear hum)
+      // 1. Brushless RC Motor Synth (rotor + gear mesh + ESC high-frequency PWM whine)
       const motorFilter = ctx.createBiquadFilter();
       motorFilter.type = 'bandpass';
       motorFilter.frequency.value = 320;
@@ -77,27 +360,72 @@ export class AudioManager {
       osc2.type = 'triangle';
       osc2.frequency.value = 220;
 
+      const escOsc = ctx.createOscillator();
+      escOsc.type = 'sine';
+      escOsc.frequency.value = 1850;
+      const escGain = ctx.createGain();
+      escGain.gain.value = 0;
+
       osc1.connect(motorFilter);
       osc2.connect(motorFilter);
       motorFilter.connect(motorGain);
+      escOsc.connect(escGain);
+      escGain.connect(motorGain);
       motorGain.connect(master);
 
       osc1.start();
       osc2.start();
+      escOsc.start();
 
       this.motorOsc1 = osc1;
       this.motorOsc2 = osc2;
+      this.motorEscOsc = escOsc;
+      this.motorEscGain = escGain;
       this.motorFilter = motorFilter;
       this.motorGain = motorGain;
 
-      // 2. Shared Noise Buffer for Tire Slide / Gravel / Water Splash / Wind / Leaf Rustle / Stream
+      // 2. Shared Noise Buffer for Rolling Surface, Tire Slide, Water, Wind & Ambience
       const bufferSize = ctx.sampleRate * 2;
       const noiseBuf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
         data[i] = Math.random() * 2 - 1;
       }
+      this.noiseBuffer = noiseBuf;
 
+      // 2a. Surface rolling texture channel (with LFO modulation for pebbles/water/mud/planks)
+      const rollSource = ctx.createBufferSource();
+      rollSource.buffer = noiseBuf;
+      rollSource.loop = true;
+
+      const rollFilter = ctx.createBiquadFilter();
+      rollFilter.type = 'bandpass';
+      rollFilter.frequency.value = 600;
+      rollFilter.Q.value = 1.0;
+
+      const rollTexLfo = ctx.createOscillator();
+      rollTexLfo.type = 'sine';
+      rollTexLfo.frequency.value = 18;
+      const rollTexLfoGain = ctx.createGain();
+      rollTexLfoGain.gain.value = 0;
+      rollTexLfo.connect(rollTexLfoGain);
+      rollTexLfoGain.connect(rollFilter.frequency);
+      rollTexLfo.start();
+
+      const rollGain = ctx.createGain();
+      rollGain.gain.value = 0;
+
+      rollSource.connect(rollFilter);
+      rollFilter.connect(rollGain);
+      rollGain.connect(master);
+      rollSource.start();
+
+      this.rollFilter = rollFilter;
+      this.rollGain = rollGain;
+      this.rollTexLfo = rollTexLfo;
+      this.rollTexLfoGain = rollTexLfoGain;
+
+      // 2b. Dedicated Tire Slip / Skid / Spray channel
       const slipSource = ctx.createBufferSource();
       slipSource.buffer = noiseBuf;
       slipSource.loop = true;
@@ -105,7 +433,7 @@ export class AudioManager {
       const slipFilter = ctx.createBiquadFilter();
       slipFilter.type = 'bandpass';
       slipFilter.frequency.value = 1200;
-      slipFilter.Q.value = 1.2;
+      slipFilter.Q.value = 1.6;
 
       const slipGain = ctx.createGain();
       slipGain.gain.value = 0;
@@ -117,7 +445,7 @@ export class AudioManager {
       this.slipFilter = slipFilter;
       this.slipGain = slipGain;
 
-      // 3. Dynamic Forest Wind Bed (lowpass whoosh modulated by wind gusts)
+      // 3. Dynamic Wind Bed (lowpass whoosh modulated by wind gusts)
       const windSource = ctx.createBufferSource();
       windSource.buffer = noiseBuf;
       windSource.loop = true;
@@ -127,7 +455,7 @@ export class AudioManager {
       windFilter.frequency.value = 340;
 
       const windGain = ctx.createGain();
-      windGain.gain.value = 0.026;
+      windGain.gain.value = 0.024;
 
       windSource.connect(windFilter);
       windFilter.connect(windGain);
@@ -147,7 +475,7 @@ export class AudioManager {
       leafFilter.Q.value = 0.85;
 
       const leafGain = ctx.createGain();
-      leafGain.gain.value = 0.012;
+      leafGain.gain.value = 0.01;
 
       leafSource.connect(leafFilter);
       leafFilter.connect(leafGain);
@@ -176,9 +504,42 @@ export class AudioManager {
       this.streamFilter = streamFilter;
       this.streamGain = streamGain;
 
+      // 6. Urban / Campus Air Bed (soft distant low-frequency city/courtyard hum)
+      const citySource = ctx.createBufferSource();
+      citySource.buffer = noiseBuf;
+      citySource.loop = true;
+
+      const cityFilter = ctx.createBiquadFilter();
+      cityFilter.type = 'bandpass';
+      cityFilter.frequency.value = 145;
+      cityFilter.Q.value = 0.9;
+
+      const cityGain = ctx.createGain();
+      cityGain.gain.value = 0.0;
+
+      citySource.connect(cityFilter);
+      cityFilter.connect(cityGain);
+      cityGain.connect(master);
+      citySource.start();
+      this.cityBedFilter = cityFilter;
+      this.cityBedGain = cityGain;
+
       this.initialized = true;
     } catch {
       // Ignore Web Audio errors in headless environments without audio devices
+    }
+  }
+
+  public setEnvironmentPreset(preset: AudioEnvironmentPreset): void {
+    this.envPreset = preset;
+    if (this.initialized && this.ctx) {
+      const t = this.ctx.currentTime;
+      if (preset !== 'forest') {
+        this.streamGain?.gain.setTargetAtTime(0, t, 0.1);
+      }
+      if (preset === 'forest') {
+        this.cityBedGain?.gain.setTargetAtTime(0, t, 0.1);
+      }
     }
   }
 
@@ -198,10 +559,11 @@ export class AudioManager {
 
   public setRaceActive(active: boolean): void {
     this.activeInRace = active;
-    if (!active && this.ctx && this.motorGain && this.slipGain) {
+    if (!active && this.ctx) {
       const t = this.ctx.currentTime;
-      this.motorGain.gain.setTargetAtTime(0, t, 0.06);
-      this.slipGain.gain.setTargetAtTime(0, t, 0.06);
+      this.motorGain?.gain.setTargetAtTime(0, t, 0.06);
+      this.rollGain?.gain.setTargetAtTime(0, t, 0.06);
+      this.slipGain?.gain.setTargetAtTime(0, t, 0.06);
     }
   }
 
@@ -215,12 +577,15 @@ export class AudioManager {
     const t = this.ctx.currentTime;
     const strengthNorm = Math.min(1.5, Math.max(0.2, wind.strength));
 
-    // Wind swells & leaf rustle intensity scale directly with global WindSystem
-    const baseWind = this.activeInRace ? 0.022 : 0.015;
-    this.windGain?.gain.setTargetAtTime(baseWind * (0.7 + strengthNorm * 0.75), t, 0.14);
-    this.windFilter?.frequency.setTargetAtTime(260 + wind.gustFactor * 260, t, 0.18);
+    // Wind intensity & pitch vary by environment preset (canyon gusts in city, canopy rustle in forest/school)
+    const windBase = this.envPreset === 'city' ? 0.025 : this.envPreset === 'school' ? 0.018 : 0.022;
+    const windPitch = this.envPreset === 'city' ? 320 + wind.gustFactor * 340 : 250 + wind.gustFactor * 260;
+    this.windGain?.gain.setTargetAtTime(windBase * (0.65 + strengthNorm * 0.72), t, 0.14);
+    this.windFilter?.frequency.setTargetAtTime(windPitch, t, 0.18);
 
-    const rustleBase = this.activeInRace ? 0.01 : 0.008;
+    // Leaf canopy rustle (prominent in Forest, gentle in School, silent in concrete City)
+    const leafScale = this.envPreset === 'forest' ? 1.0 : this.envPreset === 'school' ? 0.45 : 0.06;
+    const rustleBase = (this.activeInRace ? 0.011 : 0.008) * leafScale;
     this.leafRustleGain?.gain.setTargetAtTime(
       rustleBase * (0.4 + wind.gustFactor * 1.45),
       t,
@@ -228,27 +593,42 @@ export class AudioManager {
     );
     this.leafRustleFilter?.frequency.setTargetAtTime(1750 + wind.gustFactor * 950, t, 0.18);
 
-    // Spatialized stream water ambience near bridge creek (140, 125)
-    const streamProx = computeStreamAudioGain(listenerPos.x, listenerPos.z);
-    const targetStreamVol = streamProx * (this.activeInRace ? 0.095 : 0.07);
-    this.streamGain?.gain.setTargetAtTime(targetStreamVol, t, 0.12);
-    this.streamFilter?.frequency.setTargetAtTime(
-      820 + Math.sin(t * 2.7) * 140 + streamProx * 260,
-      t,
-      0.12,
-    );
+    // Spatialized creek stream only in Forest Rush
+    if (this.envPreset === 'forest') {
+      const streamProx = computeStreamAudioGain(listenerPos.x, listenerPos.z);
+      const targetStreamVol = streamProx * (this.activeInRace ? 0.095 : 0.07);
+      this.streamGain?.gain.setTargetAtTime(targetStreamVol, t, 0.12);
+      this.streamFilter?.frequency.setTargetAtTime(
+        820 + Math.sin(t * 2.7) * 140 + streamProx * 260,
+        t,
+        0.12,
+      );
+      this.cityBedGain?.gain.setTargetAtTime(0, t, 0.15);
+    } else {
+      this.streamGain?.gain.setTargetAtTime(0, t, 0.12);
+      const cityBedTarget = this.envPreset === 'city' ? 0.022 : 0.011;
+      this.cityBedGain?.gain.setTargetAtTime(cityBedTarget, t, 0.2);
+      this.cityBedFilter?.frequency.setTargetAtTime(
+        this.envPreset === 'city' ? 155 + Math.sin(t * 0.6) * 20 : 120,
+        t,
+        0.2,
+      );
+    }
 
-    // Subtle periodic procedural forest birdsong
-    if (!this.muted) {
+    // Birds in Forest (frequent) and School courtyard (occasional), omitted in dense City downtown
+    if (!this.muted && this.envPreset !== 'city') {
       this.birdCooldownSec -= dt;
       if (this.birdCooldownSec <= 0) {
-        this.birdCooldownSec = 6.5 + Math.random() * 7.5;
-        this.playBirdChirp();
+        this.birdCooldownSec =
+          this.envPreset === 'forest'
+            ? 6.0 + Math.random() * 7.0
+            : 11.0 + Math.random() * 10.0;
+        this.playBirdChirp(this.envPreset === 'school' ? 0.65 : 1.0);
       }
     }
   }
 
-  private playBirdChirp(): void {
+  private playBirdChirp(volumeScale = 1.0): void {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const baseFreq = 2400 + Math.random() * 1100;
     const notes = Math.random() < 0.5 ? 2 : 3;
@@ -264,7 +644,7 @@ export class AudioManager {
         osc.frequency.setValueAtTime(f0, t);
         osc.frequency.exponentialRampToValueAtTime(f0 * 1.24, t + 0.055);
         g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime(0.022, t + 0.015);
+        g.gain.linearRampToValueAtTime(0.022 * volumeScale, t + 0.015);
         g.gain.exponentialRampToValueAtTime(0.0005, t + 0.095);
         osc.connect(g);
         g.connect(this.masterGain);
@@ -277,23 +657,23 @@ export class AudioManager {
   public playWaterSplash(intensity = 0.8): void {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const t = this.ctx.currentTime;
-    const dur = 0.24;
+    const dur = 0.28;
     const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < ch.length; i++) {
-      ch[i] = (Math.random() * 2 - 1) * Math.exp((-i / ch.length) * 3.5);
+      ch[i] = (Math.random() * 2 - 1) * Math.exp((-i / ch.length) * 3.1);
     }
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1600, t);
-    filter.frequency.exponentialRampToValueAtTime(620, t + dur);
-    filter.Q.value = 0.8;
+    filter.frequency.setValueAtTime(1950, t);
+    filter.frequency.exponentialRampToValueAtTime(520, t + dur);
+    filter.Q.value = 0.9;
 
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(Math.min(0.24, 0.11 * intensity), t);
+    g.gain.setValueAtTime(Math.min(0.28, 0.13 * intensity), t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
     src.connect(filter);
@@ -307,47 +687,96 @@ export class AudioManager {
     if (this.ctx.state === 'suspended') return;
 
     const t = this.ctx.currentTime;
-    const speedRatio = Math.min(1.15, state.speed / state.spec.maxSpeed);
-    const pitchBoost = state.grounded ? 0 : throttle * 0.28;
-    const baseFreq = 95 + speedRatio * 295 + throttle * 65 + pitchBoost * 140;
+    const profile = getVehicleMotorAudioProfile(state.spec.id);
 
-    this.motorOsc1?.frequency.setTargetAtTime(baseFreq, t, 0.04);
-    this.motorOsc2?.frequency.setTargetAtTime(baseFreq * 2.02, t, 0.04);
-    this.motorFilter?.frequency.setTargetAtTime(240 + speedRatio * 1400, t, 0.05);
+    // Apply vehicle-specific oscillator timbre when archetype changes
+    if (this.currentMotorArchetype !== profile.archetype && this.motorOsc1 && this.motorOsc2) {
+      this.motorOsc1.type = profile.osc1Type;
+      this.motorOsc2.type = profile.osc2Type;
+      if (this.motorFilter) {
+        this.motorFilter.Q.value = profile.filterQ;
+      }
+      this.currentMotorArchetype = profile.archetype;
+    }
 
-    const targetMotorVol = 0.045 + speedRatio * 0.08 + throttle * 0.04;
+    const speedRatio = Math.min(1.18, state.speed / Math.max(1, state.spec.maxSpeed));
+    const airborneSpinBoost = state.grounded ? 0 : throttle * profile.airRevBoostHz;
+    const rotorFreq =
+      profile.baseHz +
+      speedRatio * profile.speedHzSpan +
+      throttle * profile.throttleHzBoost +
+      airborneSpinBoost;
+
+    this.motorOsc1?.frequency.setTargetAtTime(rotorFreq, t, 0.04);
+    this.motorOsc2?.frequency.setTargetAtTime(rotorFreq * profile.gearRatio, t, 0.04);
+    this.motorEscOsc?.frequency.setTargetAtTime(
+      profile.escPwmBaseHz + speedRatio * 480 + throttle * 320,
+      t,
+      0.05,
+    );
+    this.motorEscGain?.gain.setTargetAtTime(
+      profile.escPwmGain * (0.35 + throttle * 0.65),
+      t,
+      0.04,
+    );
+    this.motorFilter?.frequency.setTargetAtTime(
+      profile.filterFreqBase + speedRatio * profile.filterFreqSpan + throttle * 260,
+      t,
+      0.05,
+    );
+
+    const targetMotorVol =
+      profile.baseGain + speedRatio * 0.075 + throttle * 0.042 + (state.grounded ? 0 : 0.015);
     this.motorGain?.gain.setTargetAtTime(targetMotorVol, t, 0.05);
 
-    // Surface / tire slide sound
-    let slipVol = 0;
-    let slipFreq = 1100;
-    if (state.grounded && state.speed > 2) {
-      if (state.currentSurface === 'puddle') {
-        slipVol = Math.min(0.2, (state.speed / 28) * 0.17);
-        slipFreq = 2250;
-      } else if (state.slipRatio > 0.22) {
-        slipVol = Math.min(0.15, state.slipRatio * 0.145);
-        slipFreq = this.getSurfaceSlideFreq(state.currentSurface);
-      } else {
-        slipVol = Math.min(0.045, (state.speed / 35) * 0.038);
-        slipFreq = state.currentSurface === 'gravel' ? 920 : 560;
-      }
+    // Surface-specific rolling & slip sound synthesis
+    const surfProfile = getSurfaceAudioProfile(state.currentSurface);
+    if (this.lastSurface !== state.currentSurface && this.rollFilter) {
+      this.rollFilter.type = surfProfile.rollFilterType;
+      this.lastSurface = state.currentSurface;
     }
-    this.slipFilter?.frequency.setTargetAtTime(slipFreq, t, 0.04);
-    this.slipGain?.gain.setTargetAtTime(slipVol, t, 0.04);
-  }
 
-  private getSurfaceSlideFreq(surface: SurfaceType): number {
-    switch (surface) {
-      case 'gravel':
-        return 1680;
-      case 'wood':
-        return 760;
-      case 'puddle':
-        return 2250;
-      default:
-        return 1080;
+    if (!state.grounded || state.speed < 1.1) {
+      this.rollGain?.gain.setTargetAtTime(0, t, 0.05);
+      this.slipGain?.gain.setTargetAtTime(0, t, 0.05);
+      return;
     }
+
+    const spdNorm = Math.min(1.1, state.speed / Math.max(1, state.spec.maxSpeed));
+    const speedFactor = Math.min(1.0, state.speed / 28);
+
+    // Rolling tire-surface layer
+    const rollFreq = surfProfile.rollBaseFreq + spdNorm * surfProfile.rollSpeedSpan;
+    this.rollFilter?.frequency.setTargetAtTime(rollFreq, t, 0.04);
+    this.rollFilter?.Q.setTargetAtTime(surfProfile.rollQ, t, 0.05);
+    this.rollGain?.gain.setTargetAtTime(surfProfile.rollGain * speedFactor, t, 0.04);
+
+    // Granular / bubbly / squelchy / plank cadence modulation
+    if (this.rollTexLfo && this.rollTexLfoGain) {
+      const modHz = surfProfile.textureModHz * (0.45 + spdNorm * 0.85);
+      this.rollTexLfo.frequency.setTargetAtTime(Math.max(0.5, modHz), t, 0.06);
+      this.rollTexLfoGain.gain.setTargetAtTime(
+        surfProfile.textureMode === 'none' ? 0 : surfProfile.textureModDepth * speedFactor,
+        t,
+        0.05,
+      );
+    }
+
+    // Slip / Drift / Spray channel
+    let slipVol = 0;
+    if (state.currentSurface === 'puddle') {
+      slipVol = Math.min(0.22, speedFactor * surfProfile.slipGain);
+    } else if (state.slipRatio > 0.18) {
+      const slipStrength = Math.min(1.0, (state.slipRatio - 0.15) / 0.65);
+      slipVol = slipStrength * surfProfile.slipGain * Math.min(1.0, state.speed / 14);
+    }
+    this.slipFilter?.frequency.setTargetAtTime(
+      surfProfile.slipFreq + spdNorm * 320,
+      t,
+      0.04,
+    );
+    this.slipFilter?.Q.setTargetAtTime(surfProfile.slipQ, t, 0.05);
+    this.slipGain?.gain.setTargetAtTime(slipVol, t, 0.04);
   }
 
   public playTone(freq: number, duration: number, type: OscillatorType = 'sine', gain = 0.14): void {
@@ -381,26 +810,103 @@ export class AudioManager {
     });
   }
 
-  public playImpact(strength: number): void {
+  /**
+   * Layered material-aware collision synth for vehicle bumps, obstacle hits, guardrails, and landings.
+   */
+  public playCollision(
+    kind: CollisionAudioKind,
+    strength: number,
+    obstacleKind?: ObstacleCollider['kind'],
+  ): void {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const s = Math.max(0.15, Math.min(1.0, strength));
     const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(135, t);
-    osc.frequency.exponentialRampToValueAtTime(38, t + 0.14);
-    g.gain.setValueAtTime(Math.min(0.24, 0.07 + strength * 0.15), t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.18);
+
+    // 1. Low body thump / suspension punch
+    const thump = this.ctx.createOscillator();
+    const thumpGain = this.ctx.createGain();
+    let fStart = 135;
+    let fEnd = 40;
+    let dur = 0.16;
+
+    if (kind === 'car') {
+      thump.type = 'triangle';
+      fStart = 210 + s * 70;
+      fEnd = 68;
+      dur = 0.14;
+    } else if (kind === 'wall') {
+      thump.type = 'sawtooth';
+      fStart = 170;
+      fEnd = 52;
+      dur = 0.18;
+    } else if (kind === 'obstacle') {
+      thump.type = obstacleKind === 'rock' ? 'square' : 'triangle';
+      fStart = obstacleKind === 'rock' ? 240 : 120;
+      fEnd = obstacleKind === 'rock' ? 80 : 38;
+      dur = 0.17;
+    } else {
+      // Landing suspension thump
+      thump.type = 'sine';
+      fStart = 120;
+      fEnd = 34;
+      dur = 0.18;
+    }
+
+    thump.frequency.setValueAtTime(fStart, t);
+    thump.frequency.exponentialRampToValueAtTime(fEnd, t + dur);
+    thumpGain.gain.setValueAtTime(Math.min(0.28, 0.08 + s * 0.16), t);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    thump.connect(thumpGain);
+    thumpGain.connect(this.masterGain);
+    thump.start(t);
+    thump.stop(t + dur + 0.02);
+
+    // 2. Material clatter / scrape / pebble crunch burst from shared noise buffer
+    if (this.noiseBuffer && kind !== 'landing') {
+      const burstSrc = this.ctx.createBufferSource();
+      burstSrc.buffer = this.noiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      if (kind === 'car') {
+        // Polycarbonate shell clack
+        filter.frequency.value = 1850;
+        filter.Q.value = 2.6;
+      } else if (kind === 'wall') {
+        // Metallic / concrete guardrail scrape
+        filter.frequency.value = 1350;
+        filter.Q.value = 1.8;
+      } else if (obstacleKind === 'rock') {
+        filter.frequency.value = 2300;
+        filter.Q.value = 2.2;
+      } else {
+        // Wood/tree knock
+        filter.frequency.value = 680;
+        filter.Q.value = 2.4;
+      }
+
+      const burstGain = this.ctx.createGain();
+      const burstDur = kind === 'wall' ? 0.19 : 0.11;
+      burstGain.gain.setValueAtTime(Math.min(0.22, 0.06 + s * 0.14), t);
+      burstGain.gain.exponentialRampToValueAtTime(0.001, t + burstDur);
+
+      burstSrc.connect(filter);
+      filter.connect(burstGain);
+      burstGain.connect(this.masterGain);
+      burstSrc.start(t, Math.random() * 0.5, burstDur + 0.02);
+    }
+  }
+
+  public playImpact(strength: number): void {
+    this.playCollision('landing', strength);
   }
 
   public dispose(): void {
     try {
       this.motorOsc1?.stop();
       this.motorOsc2?.stop();
+      this.motorEscOsc?.stop();
+      this.rollTexLfo?.stop();
       void this.ctx?.close();
     } catch {
       // ignore
