@@ -6,6 +6,7 @@ import type {
   TrackSample,
   Vec3,
 } from '../types/game';
+import { evaluateCascadeSurroundingTerrain } from '../environments/CascadeHydrology';
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
@@ -474,6 +475,17 @@ export class GeneratedTrack {
               halfWidth: c.sample.width * 0.5,
             };
           })();
+
+    if (this.definition.environmentId === 'cascade') {
+      return evaluateCascadeSurroundingTerrain(
+        x,
+        z,
+        info.sample,
+        info.absLat,
+        info.halfWidth,
+        this.bounds,
+      );
+    }
 
     // Multi-octave deterministic hills
     const hillNoise =

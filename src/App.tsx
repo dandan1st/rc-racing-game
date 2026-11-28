@@ -11,6 +11,7 @@ import type {
   GameScreenState,
   GameSettings,
   PaintOption,
+  PlayableEnvironmentId,
   RaceHUDData,
   VehicleArchetypeId,
   VehicleInput,
@@ -50,7 +51,7 @@ export default function App() {
 
   const [selectedArchetype, setSelectedArchetype] = useState<VehicleArchetypeId>('buggy');
   const [selectedPaint, setSelectedPaint] = useState<PaintOption>(PAINT_OPTIONS[0]);
-  const [selectedEnvironment, setSelectedEnvironment] = useState<'forest' | 'city' | 'school'>('forest');
+  const [selectedEnvironment, setSelectedEnvironment] = useState<PlayableEnvironmentId>('forest');
   const [hud, setHud] = useState<RaceHUDData>(INITIAL_HUD);
   const [minimapPath, setMinimapPath] = useState<Array<{ x: number; z: number }>>([]);
   const [trackBounds, setTrackBounds] = useState({
@@ -101,16 +102,30 @@ export default function App() {
       activeGame = game;
       gameRef.current = game;
       canvasRef.current = game.getRenderingCanvas();
-      setMinimapPath(game.track.getMinimapPath(96));
-      setTrackBounds(game.track.bounds);
 
-      // Support ?track=forest|city|school and ?autostart=1 for deep-linked circuit launches
+      // Support ?track=forest|city|school|cascade and ?autostart=1 for deep-linked circuit launches
       const params = new URLSearchParams(window.location.search);
       const reqTrack = params.get('track');
-      if (reqTrack === 'city' || reqTrack === 'school' || reqTrack === 'forest') {
+      if (
+        reqTrack === 'city' ||
+        reqTrack === 'school' ||
+        reqTrack === 'forest' ||
+        reqTrack === 'cascade'
+      ) {
         if (reqTrack !== 'forest') {
           game.setEnvironment(reqTrack);
           setSelectedEnvironment(reqTrack);
+        }
+      }
+
+      setMinimapPath(game.track.getMinimapPath(96));
+      setTrackBounds(game.track.bounds);
+
+      const camDistRaw = params.get('camDist');
+      if (camDistRaw !== null) {
+        const camDist = Number(camDistRaw);
+        if (Number.isFinite(camDist)) {
+          game.setFlyoverDistance(camDist);
         }
       }
 
@@ -179,7 +194,7 @@ export default function App() {
     gameRef.current?.setGarageOpen(false);
   }, []);
 
-  const handleSelectEnvironment = useCallback((envId: 'forest' | 'city' | 'school') => {
+  const handleSelectEnvironment = useCallback((envId: PlayableEnvironmentId) => {
     setSelectedEnvironment(envId);
     gameRef.current?.setEnvironment(envId);
     if (gameRef.current) {

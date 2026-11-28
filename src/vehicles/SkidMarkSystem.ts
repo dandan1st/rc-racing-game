@@ -218,7 +218,8 @@ export class SkidMarkSystem {
       // Track surface ribbon is offset by +0.045 above physics sample Y
       return info.height + 0.049;
     }
-    if (this.track.definition.environmentId === 'forest') {
+    const envId = this.track.definition.environmentId;
+    if (envId === 'forest' || envId === 'cascade') {
       const absLat = Math.abs(info.lateralOffset);
       const halfW = info.sample.width * 0.5;
       const terrainY = evaluateForestTerrainHeight(wx, wz, this.track, info.sample, absLat, halfW);

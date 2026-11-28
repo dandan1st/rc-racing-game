@@ -782,9 +782,24 @@ export function buildTrackVisuals(
     }
   }
 
+  const isNearTrackFeature = (dist: number): boolean => {
+    const wrapped = track.wrapDistance(dist);
+    const s = track.sampleAtDistance(wrapped);
+    if (s.isBridge || s.isRamp) return true;
+    for (const p of track.puddles) {
+      let dd = Math.abs(wrapped - p.distance);
+      if (dd > track.totalLength * 0.5) dd = track.totalLength - dd;
+      if (dd < p.radius + 8.5) return true;
+    }
+    return false;
+  };
+
   // Sponsor Boards using shared prototype
   const sponsorBoardProto = assets.getGeometry('infra:sponsorBoard', { quality });
-  for (const dist of [24, 185, 360, 645]) {
+  const sponsorDistances =
+    track.definition.environmentId === 'cascade' ? [24, 195, 415, 600] : [24, 185, 360, 645];
+  for (const dist of sponsorDistances) {
+    if (isNearTrackFeature(dist)) continue;
     const bs = track.sampleAtDistance(dist);
     const side = dist === 24 ? 1 : -1;
     const bPos = new TransformNode(`sponsorNode_${dist}`, scene);
@@ -860,7 +875,10 @@ export function buildTrackVisuals(
 
   // Directional Chevron Signs using shared prototype
   const chevSignProto = assets.getGeometry('infra:chevronSign', { quality });
-  for (const dist of [135, 395, 560]) {
+  const chevronDistances =
+    track.definition.environmentId === 'cascade' ? [112, 232, 488] : [135, 395, 560];
+  for (const dist of chevronDistances) {
+    if (isNearTrackFeature(dist)) continue;
     const csSample = track.sampleAtDistance(dist);
     const outerSide = csSample.curvature >= 0 ? -1 : 1;
     const sign = chevSignProto.clone(`chevSign_${dist}`, root, true)!;

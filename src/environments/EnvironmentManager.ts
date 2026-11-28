@@ -10,7 +10,7 @@ import { SchoolEnvironmentManager } from './SchoolEnvironmentManager';
 import { createSharedEnvironmentRig } from './SharedEnvironmentRig';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
-import type { GraphicsQuality, ObstacleCollider } from '../types/game';
+import type { GraphicsQuality, ObstacleCollider, PlayableEnvironmentId } from '../types/game';
 
 export interface ActiveEnvironment {
   colliders: ObstacleCollider[];
@@ -34,7 +34,7 @@ export class EnvironmentManager {
   private schoolManager = new SchoolEnvironmentManager();
 
   public buildEnvironment(
-    environmentId: 'forest' | 'desert' | 'city' | 'school',
+    environmentId: PlayableEnvironmentId | 'desert',
     track: GeneratedTrack,
     scene: Scene,
     assets: AssetManager,
@@ -50,7 +50,8 @@ export class EnvironmentManager {
 
     const sunDirFromSky = new Vector3(-0.45, -0.78, -0.42).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
-    assets.setAtmospherePreset('forest', sunDirToSky);
+    const isCascade = environmentId === 'cascade';
+    assets.setAtmospherePreset('forest', sunDirToSky, isCascade ? 'cascade' : 'forest');
 
     const rig = createSharedEnvironmentRig(scene, {
       preset: 'forest',

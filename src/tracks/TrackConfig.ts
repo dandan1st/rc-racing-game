@@ -262,7 +262,7 @@ export const PAINT_OPTIONS: PaintOption[] = [
 ];
 
 export interface EnvironmentCatalogEntry {
-  id: 'forest' | 'desert' | 'city' | 'school';
+  id: 'forest' | 'desert' | 'city' | 'school' | 'cascade';
   trackId: string;
   name: string;
   subtitle: string;
@@ -305,6 +305,15 @@ export const ENVIRONMENT_CATALOG: EnvironmentCatalogEntry[] = [
     name: 'Campus Courtyard',
     subtitle: 'Basketball court sweepers, stair ramps & playground slalom',
     surfaceLabel: 'Concrete & Grass',
+    laps: 3,
+    locked: false,
+  },
+  {
+    id: 'cascade',
+    trackId: 'cascade-creek',
+    name: 'Cascade Creek',
+    subtitle: 'High waterfall canyon with five rushing cross-stream fords, timber bridge & jumps',
+    surfaceLabel: 'Dirt, River Fords & Timber',
     laps: 3,
     locked: false,
   },

@@ -8,6 +8,7 @@ import {
   RawTexture,
   Scene,
   SceneLoader,
+  Texture,
   Vector3,
 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
@@ -138,6 +139,31 @@ export class AssetManager {
   public fernFrondTex!: DynamicTexture;
   public grassTuftTex!: DynamicTexture;
 
+  public grass005Albedo!: Texture;
+  public grass005Normal!: Texture;
+  public grass005Roughness!: Texture;
+  public grass005Ao!: Texture;
+
+  public foliage001Albedo!: Texture;
+  public foliage001Normal!: Texture;
+  public foliage001Roughness!: Texture;
+  public foliage001Opacity!: Texture;
+
+  public bark012Albedo!: Texture;
+  public bark012Normal!: Texture;
+  public bark012Roughness!: Texture;
+  public bark012Ao!: Texture;
+
+  public leafSet001Albedo!: Texture;
+  public leafSet001Normal!: Texture;
+  public leafSet001Roughness!: Texture;
+  public leafSet001Opacity!: Texture;
+
+  public pineNeedles001Albedo!: Texture;
+  public pineNeedles001Normal!: Texture;
+  public pineNeedles001Roughness!: Texture;
+  public pineNeedles001Opacity!: Texture;
+
   public particleSoftTex!: DynamicTexture;
   public particleDustTex!: DynamicTexture;
   public particleSmokeTex!: DynamicTexture;
@@ -249,6 +275,36 @@ export class AssetManager {
     this.fernFrondTex = this.textureLibrary.registerSingleTexture('cutout:fern', cutouts.fernFrondTex);
     this.grassTuftTex = this.textureLibrary.registerSingleTexture('cutout:grass', cutouts.grassTuftTex);
 
+    const grass005 = this.textureLibrary.getGrass005Textures(110, 110);
+    this.grass005Albedo = grass005.albedo;
+    this.grass005Normal = grass005.normal;
+    this.grass005Roughness = grass005.roughness;
+    this.grass005Ao = grass005.ao;
+
+    const foliage001 = this.textureLibrary.getFoliage001Textures();
+    this.foliage001Albedo = foliage001.albedo;
+    this.foliage001Normal = foliage001.normal;
+    this.foliage001Roughness = foliage001.roughness;
+    this.foliage001Opacity = foliage001.opacity;
+
+    const bark012 = this.textureLibrary.getBark012Textures(1, 1);
+    this.bark012Albedo = bark012.albedo;
+    this.bark012Normal = bark012.normal;
+    this.bark012Roughness = bark012.roughness;
+    this.bark012Ao = bark012.ao;
+
+    const leafSet001 = this.textureLibrary.getLeafSet001Textures();
+    this.leafSet001Albedo = leafSet001.albedo;
+    this.leafSet001Normal = leafSet001.normal;
+    this.leafSet001Roughness = leafSet001.roughness;
+    this.leafSet001Opacity = leafSet001.opacity;
+
+    const pineNeedles001 = this.textureLibrary.getPineNeedles001Textures();
+    this.pineNeedles001Albedo = pineNeedles001.albedo;
+    this.pineNeedles001Normal = pineNeedles001.normal;
+    this.pineNeedles001Roughness = pineNeedles001.roughness;
+    this.pineNeedles001Opacity = pineNeedles001.opacity;
+
     const graphics = createGraphicAndParticleTextures(this.scene);
     this.carbonTex = this.textureLibrary.registerSingleTexture('graphic:carbon', graphics.carbonTex);
     this.checkeredTex = this.textureLibrary.registerSingleTexture('graphic:checkered', graphics.checkeredTex);
@@ -272,9 +328,10 @@ export class AssetManager {
   public setAtmospherePreset(
     preset: SkyAtmospherePreset,
     sunDirToSky: Vector3,
+    bannerPreset?: SkyAtmospherePreset | 'cascade',
   ): void {
     if (this.bannerTex) {
-      paintBannerCanvas(this.bannerTex, preset);
+      paintBannerCanvas(this.bannerTex, bannerPreset ?? preset);
     }
 
     const cached = this.envCubeCache[preset];

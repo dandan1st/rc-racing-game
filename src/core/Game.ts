@@ -1,10 +1,10 @@
-import { AbstractMesh, Engine, Logger, WebGPUEngine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
+import { AbstractMesh, Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
-import '@babylonjs/core/Engines/WebGPU/webgpuShaderProcessorsGLSL';
 import { AssetManager } from './AssetManager';
 import { FOREST_RUSH_TRACK } from '../levels/forestRush';
 import { METRO_MINI_PRIX_TRACK } from '../levels/cityStreet';
 import { SCHOOL_YARD_TRACK } from '../levels/schoolYard';
+import { CASCADE_CREEK_TRACK } from '../levels/cascadeCreek';
 import { createTrackFromDefinition, GeneratedTrack } from '../tracks/TrackGenerator';
 import { PAINT_OPTIONS, VEHICLE_SPECS } from '../tracks/TrackConfig';
 import { ActiveEnvironment, EnvironmentManager } from '../environments/EnvironmentManager';
@@ -25,6 +25,7 @@ import type {
   GameScreenState,
   GameSettings,
   PaintOption,
+  PlayableEnvironmentId,
   RaceHUDData,
   VehicleArchetypeId,
   VehicleInput,
@@ -70,40 +71,9 @@ function detectSoftwareWebGL(): boolean {
   return false;
 }
 
-async function canUseWebGPU(canvas: HTMLCanvasElement): Promise<boolean> {
-  try {
-    if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
-      return false;
-    }
-    if (typeof document === 'undefined') return false;
-
-    // Verify canvas element supports webgpu context
-    if (typeof canvas.getContext !== 'function') return false;
-    const testCanvas = document.createElement('canvas');
-    if (!testCanvas.getContext || !testCanvas.getContext('webgpu')) {
-      return false;
-    }
-
-    // Check adapter availability
-    const adapter =
-      (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })) ||
-      (await navigator.gpu.requestAdapter());
-    if (!adapter) return false;
-
-    // Validate that device creation is permitted and hardware limits are supported
-    const testDevice = await adapter.requestDevice();
-    if (!testDevice) return false;
-    testDevice.destroy();
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export class Game {
   private canvas: HTMLCanvasElement;
-  private engine: Engine | WebGPUEngine;
+  private engine: Engine;
   private scene: Scene;
   private assets: AssetManager;
   private envManager: EnvironmentManager;
@@ -113,7 +83,7 @@ export class Game {
   public readonly audio: AudioManager;
   private callbacks: GameCallbacks;
 
-  public selectedEnvironment: 'forest' | 'city' | 'school' = 'forest';
+  public selectedEnvironment: PlayableEnvironmentId = 'forest';
   public readonly isSoftwareGl: boolean;
   public track: GeneratedTrack;
 
@@ -148,56 +118,19 @@ export class Game {
     callbacks: GameCallbacks,
   ): Promise<Game> {
     const isSoftwareGl = detectSoftwareWebGL();
-    let engine: Engine | WebGPUEngine;
+    let engine: Engine;
     let actualCanvas = canvas;
 
-    const webgpuSupported = !isSoftwareGl && (await canUseWebGPU(canvas));
-
-    if (webgpuSupported) {
-      const origError = Logger.Error;
-      try {
-        Logger.Error = () => {};
-        const webgpuEngine = new WebGPUEngine(actualCanvas, {
-          adaptToDeviceRatio: true,
-          antialias: true,
-          powerPreference: 'high-performance',
-        });
-        await webgpuEngine.initAsync();
-        Logger.Error = origError;
-        engine = webgpuEngine;
-      } catch (err) {
-        Logger.Error = origError;
-        console.warn('WebGPUEngine initialization failed, falling back to WebGL 2:', err);
-        const parent = actualCanvas.parentElement;
-        if (parent) {
-          const freshCanvas = actualCanvas.cloneNode(false) as HTMLCanvasElement;
-          parent.replaceChild(freshCanvas, actualCanvas);
-          actualCanvas = freshCanvas;
-        }
-        try {
-          engine = new Engine(actualCanvas, !isSoftwareGl, {
-            preserveDrawingBuffer: false,
-            stencil: true,
-            antialias: !isSoftwareGl,
-            powerPreference: 'high-performance',
-          });
-        } catch {
-          const { NullEngine } = await import('@babylonjs/core');
-          engine = new NullEngine() as unknown as Engine;
-        }
-      }
-    } else {
-      try {
-        engine = new Engine(actualCanvas, !isSoftwareGl, {
-          preserveDrawingBuffer: false,
-          stencil: true,
-          antialias: !isSoftwareGl,
-          powerPreference: 'high-performance',
-        });
-      } catch {
-        const { NullEngine } = await import('@babylonjs/core');
-        engine = new NullEngine() as unknown as Engine;
-      }
+    try {
+      engine = new Engine(actualCanvas, !isSoftwareGl, {
+        preserveDrawingBuffer: false,
+        stencil: true,
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      const { NullEngine } = await import('@babylonjs/core');
+      engine = new NullEngine() as unknown as Engine;
     }
 
     return new Game(actualCanvas, initialSettings, callbacks, engine, isSoftwareGl);
@@ -211,7 +144,7 @@ export class Game {
     canvas: HTMLCanvasElement,
     initialSettings: GameSettings,
     callbacks: GameCallbacks,
-    providedEngine?: Engine | WebGPUEngine,
+    providedEngine?: Engine,
     providedSoftwareGl?: boolean,
   ) {
     this.canvas = canvas;
@@ -305,17 +238,23 @@ export class Game {
     }
   }
 
-  public setEnvironment(envId: 'forest' | 'city' | 'school'): void {
+  public setEnvironment(envId: PlayableEnvironmentId): void {
     this.selectedEnvironment = envId;
     const def =
       envId === 'city'
         ? METRO_MINI_PRIX_TRACK
         : envId === 'school'
           ? SCHOOL_YARD_TRACK
-          : FOREST_RUSH_TRACK;
+          : envId === 'cascade'
+            ? CASCADE_CREEK_TRACK
+            : FOREST_RUSH_TRACK;
     this.track = createTrackFromDefinition(def);
     this.buildWorld();
     this.spawnRacers();
+  }
+
+  public setFlyoverDistance(dist: number): void {
+    this.racingCamera.snapFlyoverTo(this.track, dist);
   }
 
   private buildWorld(): void {

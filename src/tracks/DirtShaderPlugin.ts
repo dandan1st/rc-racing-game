@@ -217,7 +217,8 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 return 0.08;
               } else if (mode < 3.5) {
                 float creekProx = exp(-(pow((wp.x - 141.0) / 38.0, 2.0) * 0.45 + pow((wp.y - 125.0) / 14.0, 2.0)));
-                float creekWet = creekProx * (1.0 - smoothstep(0.15, 0.98, worldY));
+                float lowBankWet = 1.0 - smoothstep(0.20, 0.56, worldY);
+                float creekWet = max(creekProx * (1.0 - smoothstep(0.15, 0.98, worldY)), lowBankWet * 0.72);
                 float wetPuddle = smoothstep(0.55, 0.8, macroPatch) * creekWet;
                 return -creekWet * 0.36 - wetPuddle * 0.28 + (1.0 - normalY) * 0.08;
               } else if (mode < 4.5) {
@@ -294,11 +295,13 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               float dryRidge = 1.0 - racingLine;
               float soilClump = dirtFbm(warp * 1.85);
 
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.48, 0.42, 0.36), racingLine * 0.65);
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(1.24, 1.14, 0.98), dryRidge * 0.35 + edgeGravel * 0.25);
-              
+              vec3 warmSoilMul = mix(vec3(0.68, 0.58, 0.48), vec3(1.26, 1.12, 0.90), soilClump);
+              surfaceAlbedo *= warmSoilMul;
+              surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(0.54, 0.47, 0.41), racingLine * 0.70);
+              surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3(1.28, 1.16, 0.96), dryRidge * 0.34 + edgeGravel * 0.28);
+
               float fleck = smoothstep(0.82, 0.95, fineStone);
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.62, 0.58, 0.52), fleck * 0.4);
+              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.18, 0.14, 0.10), fleck * 0.45);
 
               bumpH = soilClump * 0.032 + washboard * 0.02 + fleck * 0.015 - racingLine * 0.012;
             } else if (mode < 1.5) {
@@ -331,30 +334,30 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               shoulderSoil = mix(shoulderSoil, vec3(0.36, 0.31, 0.25), finePeb * 0.26);
               surfaceAlbedo = shoulderSoil * (0.90 + microGrit * 0.20);
             } else if (mode < 3.5) {
-              // 3. FOREST FLOOR: lush moss cushions, dark humus, pine needles, fallen leaves & stratified mountain cliff rock
+              // 3. FOREST FLOOR (Grass005 base): preserve 2K grass detail while breaking up tiling and blending cliffs & creek mud
               float mossPatch = smoothstep(0.24, 0.72, macroPatch);
-              float needlePatch = smoothstep(0.56, 0.86, dirtFbm(wp * 0.38 + vec2(9.2, 4.7)));
-              float leafPatch = smoothstep(0.62, 0.88, dirtFbm(wp * 0.75 + vec2(3.4, 8.8)));
+              float needlePatch = smoothstep(0.60, 0.88, dirtFbm(wp * 0.38 + vec2(9.2, 4.7)));
+              float leafPatch = smoothstep(0.66, 0.90, dirtFbm(wp * 0.75 + vec2(3.4, 8.8)));
 
-              // Lower cliff rock onset to vDirtNormalY < 0.84 blending stronger with y > 4.5
               float rockSlope = (1.0 - smoothstep(0.64, 0.84, vDirtNormalY)) * smoothstep(3.5, 5.8, vDirtWorldPos.y);
-              vec3 richMoss = mix(vec3(0.16, 0.27, 0.10), vec3(0.24, 0.35, 0.13), mossPatch);
-              surfaceAlbedo = mix(surfaceAlbedo * 0.92, richMoss, 0.58);
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.24, 0.17, 0.10), needlePatch * 0.44);
-              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.30, 0.20, 0.10), leafPatch * 0.34);
+              vec3 biomeTint = mix(vec3(0.86, 0.91, 0.82), vec3(1.08, 1.05, 0.94), mossPatch);
+              surfaceAlbedo *= biomeTint;
+              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.22, 0.16, 0.09), needlePatch * 0.22);
+              surfaceAlbedo = mix(surfaceAlbedo, vec3(0.28, 0.19, 0.09), leafPatch * 0.18);
 
-              // Stratified triplanar-style rock layers & strata bands
+              // Stratified triplanar-style rock layers & strata bands on steep hills
               vec3 rockVor = dirtVoronoi(wp * 1.8 + vDirtWorldPos.y * 0.35);
               float strata = sin(vDirtWorldPos.y * 2.4 + dirtFbm(wp * 0.4) * 1.5) * 0.5 + 0.5;
               float crevice = rockVor.x;
               vec3 cliffRock = mix(vec3(0.34, 0.32, 0.29), vec3(0.52, 0.49, 0.44), strata * 0.6 + crevice * 0.4);
-              surfaceAlbedo = mix(surfaceAlbedo, cliffRock * (0.85 + microGrit * 0.24), rockSlope * 0.82);
+              surfaceAlbedo = mix(surfaceAlbedo, cliffRock * (0.85 + microGrit * 0.24), rockSlope * 0.84);
 
               float creekProx = exp(-(pow((wp.x - 141.0) / 38.0, 2.0) * 0.45 + pow((wp.y - 125.0) / 14.0, 2.0)));
-              float creekWet = creekProx * (1.0 - smoothstep(0.15, 0.98, vDirtWorldPos.y));
+              float lowBankWet = 1.0 - smoothstep(0.20, 0.56, vDirtWorldPos.y);
+              float creekWet = max(creekProx * (1.0 - smoothstep(0.15, 0.98, vDirtWorldPos.y)), lowBankWet * 0.72);
               vec3 creekMud = mix(vec3(0.12, 0.09, 0.06), vec3(0.20, 0.17, 0.13), microGrit);
               surfaceAlbedo = mix(surfaceAlbedo, creekMud, creekWet * 0.80);
-              surfaceAlbedo *= 0.90 + midGrain * 0.20;
+              surfaceAlbedo *= 0.94 + midGrain * 0.12;
               bumpH = rockSlope * (strata * 0.12 + crevice * 0.08);
             } else if (mode < 4.5) {
               // 4. ASPHALT: crisp stone aggregate micro-contrast, subtle tire rubber lanes & fine hairline weathering

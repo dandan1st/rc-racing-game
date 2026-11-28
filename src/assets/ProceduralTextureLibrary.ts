@@ -14,6 +14,8 @@ import {
 import type { GraphicsQuality } from '../types/game';
 import type { AssetRegistry } from './AssetRegistry';
 
+
+
 export type SurfaceTextureKind =
   | 'dirt'
   | 'gravel'
@@ -1015,6 +1017,324 @@ export function createTireTreadTextures(scene: Scene, isSoftwareGl: boolean): { 
   return { albedo, normal };
 }
 
+export interface Grass005TextureSet {
+  albedo: Texture;
+  normal: Texture;
+  roughness: Texture;
+  ao: Texture;
+}
+
+export interface Foliage001TextureSet {
+  albedo: Texture;
+  normal: Texture;
+  roughness: Texture;
+  opacity: Texture;
+}
+
+export function createGrass005Textures(
+  scene: Scene,
+  isSoftwareGl: boolean,
+  uScale = 72,
+  vScale = 72,
+): Grass005TextureSet {
+  const aniso = isSoftwareGl ? 4 : 16;
+  const albedo = new Texture(
+    new URL('./textures/ground/grass005/Grass005_2K-PNG_Color_c27fd2fb.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedo.name = 'grass005_albedo';
+  albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedo.uScale = uScale;
+  albedo.vScale = vScale;
+  albedo.anisotropicFilteringLevel = aniso;
+
+  const normal = new Texture(
+    new URL('./textures/ground/grass005/Grass005_2K-PNG_NormalGL_64364bc8.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normal.name = 'grass005_normal';
+  normal.wrapU = normal.wrapV = Texture.WRAP_ADDRESSMODE;
+  normal.uScale = uScale;
+  normal.vScale = vScale;
+  normal.anisotropicFilteringLevel = aniso;
+
+  const roughness = new Texture(
+    new URL('./textures/ground/grass005/Grass005_2K-PNG_Roughness_2e05a1d2.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  roughness.name = 'grass005_roughness';
+  roughness.wrapU = roughness.wrapV = Texture.WRAP_ADDRESSMODE;
+  roughness.uScale = uScale;
+  roughness.vScale = vScale;
+  roughness.anisotropicFilteringLevel = aniso;
+
+  const ao = new Texture(
+    new URL('./textures/ground/grass005/Grass005_2K-PNG_AmbientOcclusion_efa6181b.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  ao.name = 'grass005_ao';
+  ao.wrapU = ao.wrapV = Texture.WRAP_ADDRESSMODE;
+  ao.uScale = uScale;
+  ao.vScale = vScale;
+  ao.anisotropicFilteringLevel = aniso;
+
+  return { albedo, normal, roughness, ao };
+}
+
+export function createFoliage001Textures(scene: Scene, isSoftwareGl: boolean): Foliage001TextureSet {
+  const aniso = isSoftwareGl ? 2 : 16;
+  const albedo = new Texture(
+    new URL('./textures/foliage/foliage001/Foliage001_2K-PNG_Color_58b20ed2.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedo.name = 'foliage001_albedo';
+  albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
+  albedo.anisotropicFilteringLevel = aniso;
+
+  const normal = new Texture(
+    new URL('./textures/foliage/foliage001/Foliage001_2K-PNG_NormalGL_e735f6fa.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normal.name = 'foliage001_normal';
+  normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
+  normal.anisotropicFilteringLevel = aniso;
+
+  const roughness = new Texture(
+    new URL('./textures/foliage/foliage001/Foliage001_2K-PNG_Roughness_41ec40d3.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  roughness.name = 'foliage001_roughness';
+  roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
+  roughness.anisotropicFilteringLevel = aniso;
+
+  const opacity = new Texture(
+    new URL('./textures/foliage/foliage001/Foliage001_2K-PNG_Opacity_f1e0f64a.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  opacity.name = 'foliage001_opacity';
+  opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
+  opacity.getAlphaFromRGB = true;
+  opacity.anisotropicFilteringLevel = aniso;
+
+  return { albedo, normal, roughness, opacity };
+}
+
+export interface Bark012TextureSet {
+  albedo: Texture;
+  normal: Texture;
+  roughness: Texture;
+  ao: Texture;
+}
+
+export interface LeafSet001TextureSet {
+  albedo: Texture;
+  normal: Texture;
+  roughness: Texture;
+  opacity: Texture;
+}
+
+export interface PineNeedles001TextureSet {
+  albedo: Texture;
+  normal: Texture;
+  roughness: Texture;
+  opacity: Texture;
+}
+
+export function createBark012Textures(
+  scene: Scene,
+  isSoftwareGl: boolean,
+  uScale = 1,
+  vScale = 1,
+): Bark012TextureSet {
+  const aniso = isSoftwareGl ? 2 : 16;
+  const albedo = new Texture(
+    new URL('./textures/trees/bark012/Bark012_2K-PNG_Color.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedo.name = 'bark012_albedo';
+  albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
+  albedo.uScale = uScale;
+  albedo.vScale = vScale;
+  albedo.anisotropicFilteringLevel = aniso;
+
+  const normal = new Texture(
+    new URL('./textures/trees/bark012/Bark012_2K-PNG_NormalGL.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normal.name = 'bark012_normal';
+  normal.wrapU = normal.wrapV = Texture.WRAP_ADDRESSMODE;
+  normal.uScale = uScale;
+  normal.vScale = vScale;
+  normal.anisotropicFilteringLevel = aniso;
+
+  const roughness = new Texture(
+    new URL('./textures/trees/bark012/Bark012_2K-PNG_Roughness.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  roughness.name = 'bark012_roughness';
+  roughness.wrapU = roughness.wrapV = Texture.WRAP_ADDRESSMODE;
+  roughness.uScale = uScale;
+  roughness.vScale = vScale;
+  roughness.anisotropicFilteringLevel = aniso;
+
+  const ao = new Texture(
+    new URL('./textures/trees/bark012/Bark012_2K-PNG_AmbientOcclusion.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  ao.name = 'bark012_ao';
+  ao.wrapU = ao.wrapV = Texture.WRAP_ADDRESSMODE;
+  ao.uScale = uScale;
+  ao.vScale = vScale;
+  ao.anisotropicFilteringLevel = aniso;
+
+  return { albedo, normal, roughness, ao };
+}
+
+export function createLeafSet001Textures(
+  scene: Scene,
+  isSoftwareGl: boolean,
+): LeafSet001TextureSet {
+  const aniso = isSoftwareGl ? 2 : 16;
+  const albedo = new Texture(
+    new URL('./textures/trees/leafset001/LeafSet001_2K-PNG_Color.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedo.name = 'leafset001_albedo';
+  albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
+  albedo.anisotropicFilteringLevel = aniso;
+
+  const normal = new Texture(
+    new URL('./textures/trees/leafset001/LeafSet001_2K-PNG_NormalGL.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normal.name = 'leafset001_normal';
+  normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
+  normal.anisotropicFilteringLevel = aniso;
+
+  const roughness = new Texture(
+    new URL('./textures/trees/leafset001/LeafSet001_2K-PNG_Roughness.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  roughness.name = 'leafset001_roughness';
+  roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
+  roughness.anisotropicFilteringLevel = aniso;
+
+  const opacity = new Texture(
+    new URL('./textures/trees/leafset001/LeafSet001_2K-PNG_Opacity.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  opacity.name = 'leafset001_opacity';
+  opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
+  opacity.getAlphaFromRGB = true;
+  opacity.level = 1.22;
+  opacity.anisotropicFilteringLevel = aniso;
+
+  return { albedo, normal, roughness, opacity };
+}
+
+export function createPineNeedles001Textures(
+  scene: Scene,
+  isSoftwareGl: boolean,
+): PineNeedles001TextureSet {
+  const aniso = isSoftwareGl ? 2 : 16;
+  const albedo = new Texture(
+    new URL('./textures/trees/pineneedles001/PineNeedles001_2K-PNG_Color.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  albedo.name = 'pineneedles001_albedo';
+  albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
+  albedo.anisotropicFilteringLevel = aniso;
+
+  const normal = new Texture(
+    new URL('./textures/trees/pineneedles001/PineNeedles001_2K-PNG_NormalGL.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  normal.name = 'pineneedles001_normal';
+  normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
+  normal.anisotropicFilteringLevel = aniso;
+
+  const roughness = new Texture(
+    new URL('./textures/trees/pineneedles001/PineNeedles001_2K-PNG_Roughness.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  roughness.name = 'pineneedles001_roughness';
+  roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
+  roughness.anisotropicFilteringLevel = aniso;
+
+  const opacity = new Texture(
+    new URL('./textures/trees/pineneedles001/PineNeedles001_2K-PNG_Opacity.png', import.meta.url).href,
+    scene,
+    false,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  opacity.name = 'pineneedles001_opacity';
+  opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
+  opacity.getAlphaFromRGB = true;
+  // Balanced opacity boost keeps thin conifer needles crisp across mipmaps without expanding white background fringes
+  opacity.level = 1.38;
+  opacity.anisotropicFilteringLevel = aniso;
+
+  return { albedo, normal, roughness, opacity };
+}
+
 export function createCityFacadeTexture(scene: Scene, name = 'cityFacadeTex'): DynamicTexture {
   const size = 256;
   const tex = new DynamicTexture(name, size, scene, true);
@@ -1598,15 +1918,27 @@ export function createGraphicAndParticleTextures(scene: Scene): {
   };
 }
 
-export function paintBannerCanvas(tex: DynamicTexture, preset: SkyAtmospherePreset): void {
+export function paintBannerCanvas(
+  tex: DynamicTexture,
+  preset: SkyAtmospherePreset | 'cascade',
+): void {
   const bCtx = tex.getContext() as unknown as CanvasRenderingContext2D;
   const label =
     preset === 'city'
       ? 'RC RUSH  ·  METRO PRIX'
       : preset === 'school'
         ? 'RC RUSH  ·  CAMPUS CUP'
-        : 'RC RUSH  ·  FOREST PRO';
-  const accent = preset === 'city' ? '#38bdf8' : preset === 'school' ? '#ef4444' : '#f59e0b';
+        : preset === 'cascade'
+          ? 'RC RUSH  ·  CASCADE CREEK'
+          : 'RC RUSH  ·  FOREST PRO';
+  const accent =
+    preset === 'city'
+      ? '#38bdf8'
+      : preset === 'school'
+        ? '#ef4444'
+        : preset === 'cascade'
+          ? '#10b981'
+          : '#f59e0b';
   bCtx.fillStyle = '#0f1712';
   bCtx.fillRect(0, 0, 1024, 128);
   bCtx.fillStyle = accent;
@@ -1763,6 +2095,143 @@ export class ProceduralTextureLibrary {
     this.registry.registerFactory<DynamicTexture>('texture', 'facade:brick', () =>
       createBrickFacadeTexture(this.scene, 'schoolBrickTex'),
     );
+
+    this.registry.registerFactory<Grass005TextureSet, { uScale?: number; vScale?: number }>(
+      'texture',
+      'surface:grass005',
+      (desc) => {
+        const res = createGrass005Textures(
+          this.scene,
+          this.isSoftwareGl,
+          desc.params?.uScale ?? 72,
+          desc.params?.vScale ?? 72,
+        );
+        return {
+          resource: res,
+          disposer: (r) => {
+            r.albedo.dispose();
+            r.normal.dispose();
+            r.roughness.dispose();
+            r.ao.dispose();
+          },
+        };
+      },
+    );
+
+    this.registry.registerFactory<Foliage001TextureSet>(
+      'texture',
+      'atlas:foliage001',
+      () => {
+        const res = createFoliage001Textures(this.scene, this.isSoftwareGl);
+        return {
+          resource: res,
+          disposer: (r) => {
+            r.albedo.dispose();
+            r.normal.dispose();
+            r.roughness.dispose();
+            r.opacity.dispose();
+          },
+        };
+      },
+    );
+
+    this.registry.registerFactory<Bark012TextureSet, { uScale?: number; vScale?: number }>(
+      'texture',
+      'surface:bark012',
+      (desc) => {
+        const res = createBark012Textures(
+          this.scene,
+          this.isSoftwareGl,
+          desc.params?.uScale ?? 1,
+          desc.params?.vScale ?? 1,
+        );
+        return {
+          resource: res,
+          disposer: (r) => {
+            r.albedo.dispose();
+            r.normal.dispose();
+            r.roughness.dispose();
+            r.ao.dispose();
+          },
+        };
+      },
+    );
+
+    this.registry.registerFactory<LeafSet001TextureSet>(
+      'texture',
+      'atlas:leafset001',
+      () => {
+        const res = createLeafSet001Textures(this.scene, this.isSoftwareGl);
+        return {
+          resource: res,
+          disposer: (r) => {
+            r.albedo.dispose();
+            r.normal.dispose();
+            r.roughness.dispose();
+            r.opacity.dispose();
+          },
+        };
+      },
+    );
+
+    this.registry.registerFactory<PineNeedles001TextureSet>(
+      'texture',
+      'atlas:pineneedles001',
+      () => {
+        const res = createPineNeedles001Textures(this.scene, this.isSoftwareGl);
+        return {
+          resource: res,
+          disposer: (r) => {
+            r.albedo.dispose();
+            r.normal.dispose();
+            r.roughness.dispose();
+            r.opacity.dispose();
+          },
+        };
+      },
+    );
+  }
+
+  public getGrass005Textures(uScale = 72, vScale = 72): Grass005TextureSet {
+    return this.registry.getOrCreate<Grass005TextureSet, { uScale?: number; vScale?: number }>({
+      category: 'texture',
+      id: 'surface:grass005',
+      pinned: true,
+      params: { uScale, vScale },
+    });
+  }
+
+  public getFoliage001Textures(): Foliage001TextureSet {
+    return this.registry.getOrCreate<Foliage001TextureSet>({
+      category: 'texture',
+      id: 'atlas:foliage001',
+      pinned: true,
+    });
+  }
+
+  public getBark012Textures(uScale = 1, vScale = 1): Bark012TextureSet {
+    return this.registry.getOrCreate<Bark012TextureSet, { uScale?: number; vScale?: number }>({
+      category: 'texture',
+      id: 'surface:bark012',
+      pinned: true,
+      params: { uScale, vScale },
+    });
+  }
+
+  public getLeafSet001Textures(): LeafSet001TextureSet {
+    return this.registry.getOrCreate<LeafSet001TextureSet>({
+      category: 'texture',
+      id: 'atlas:leafset001',
+      pinned: true,
+    });
+  }
+
+  public getPineNeedles001Textures(): PineNeedles001TextureSet {
+    return this.registry.getOrCreate<PineNeedles001TextureSet>({
+      category: 'texture',
+      id: 'atlas:pineneedles001',
+      pinned: true,
+    });
   }
 
   public getSurfaceMaps(

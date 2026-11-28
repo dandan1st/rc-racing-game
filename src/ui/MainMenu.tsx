@@ -1,14 +1,19 @@
 import React, { useState } from 'react';
 import { Play, Sliders, Volume2, VolumeX, Wrench, Map as MapIcon, Lock } from 'lucide-react';
 import { ENVIRONMENT_CATALOG, VEHICLE_SPECS } from '../tracks/TrackConfig';
-import type { GameSettings, PaintOption, VehicleArchetypeId } from '../types/game';
+import type {
+  GameSettings,
+  PaintOption,
+  PlayableEnvironmentId,
+  VehicleArchetypeId,
+} from '../types/game';
 
 interface MainMenuProps {
   selectedArchetype: VehicleArchetypeId;
   selectedPaint: PaintOption;
   settings: GameSettings;
-  selectedEnvironment: 'forest' | 'city' | 'school';
-  onSelectEnvironment: (envId: 'forest' | 'city' | 'school') => void;
+  selectedEnvironment: PlayableEnvironmentId;
+  onSelectEnvironment: (envId: PlayableEnvironmentId) => void;
   onStartRace: () => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
@@ -77,7 +82,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 ? 'Level 03 · Metro Mini Prix'
                 : selectedEnvironment === 'school'
                   ? 'Level 04 · Campus Courtyard'
-                  : 'Level 01 · Forest Rush'}
+                  : selectedEnvironment === 'cascade'
+                    ? 'Level 05 · Cascade Creek'
+                    : 'Level 01 · Forest Rush'}
             </div>
             <h1 className="font-display text-5xl md:text-6xl font-bold tracking-tight text-white leading-none">
               RC RUSH
@@ -184,8 +191,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     disabled={env.locked}
                     aria-pressed={isSelected}
                     onClick={() => {
-                      if (!env.locked && (env.id === 'forest' || env.id === 'city' || env.id === 'school')) {
-                        onSelectEnvironment(env.id as 'forest' | 'city' | 'school');
+                      if (
+                        !env.locked &&
+                        (env.id === 'forest' ||
+                          env.id === 'city' ||
+                          env.id === 'school' ||
+                          env.id === 'cascade')
+                      ) {
+                        onSelectEnvironment(env.id as PlayableEnvironmentId);
                       }
                     }}
                     className={`text-left rounded-lg border p-4 transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
@@ -224,7 +237,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 }}
                 className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm cursor-pointer"
               >
-                Start Race ({selectedEnvironment === 'city' ? 'Metro Mini Prix' : selectedEnvironment === 'school' ? 'Campus Courtyard' : 'Forest Rush'})
+                Start Race ({selectedEnvironment === 'city' ? 'Metro Mini Prix' : selectedEnvironment === 'school' ? 'Campus Courtyard' : selectedEnvironment === 'cascade' ? 'Cascade Creek' : 'Forest Rush'})
               </button>
             </div>
           </div>

@@ -17,6 +17,7 @@ import {
   createConiferTrunkPrototype,
   createConiferVolumetricWhorlPrototype,
   createFernPrototype,
+  createFoliage001TuftGeometry,
   createFracturedSedimentaryPrototype,
   createGrassClusterGeometry,
   createGroundPlantPrototype,
@@ -82,6 +83,9 @@ export type GeometryAssetId =
   | 'veg:grassTuft0'
   | 'veg:grassTuft1'
   | 'veg:grassTuft2'
+  | 'veg:foliage001Tuft0'
+  | 'veg:foliage001Tuft1'
+  | 'veg:foliage001Tuft2'
   | 'veg:groundPlant'
   // 3. Rocks
   | 'rock:angularGranite'
@@ -141,6 +145,9 @@ export const ALL_GEOMETRY_ASSET_IDS: ReadonlyArray<GeometryAssetId> = [
   'veg:grassTuft0',
   'veg:grassTuft1',
   'veg:grassTuft2',
+  'veg:foliage001Tuft0',
+  'veg:foliage001Tuft1',
+  'veg:foliage001Tuft2',
   'veg:groundPlant',
   'rock:angularGranite',
   'rock:riverStone',
@@ -288,6 +295,15 @@ export class ProceduralGeometryLibrary {
     );
     reg('veg:grassTuft2', (n, _seed, d) =>
       createGrassClusterGeometry(n, this.scene, 2, d.lowDetail ? 2 : 3),
+    );
+    reg('veg:foliage001Tuft0', (n, _seed, d) =>
+      createFoliage001TuftGeometry(n, this.scene, 0, d.lowDetail ? 2 : 3),
+    );
+    reg('veg:foliage001Tuft1', (n, _seed, d) =>
+      createFoliage001TuftGeometry(n, this.scene, 1, d.lowDetail ? 2 : 3),
+    );
+    reg('veg:foliage001Tuft2', (n, _seed, d) =>
+      createFoliage001TuftGeometry(n, this.scene, 2, d.lowDetail ? 2 : 3),
     );
     reg('veg:groundPlant', (n, seed) =>
       createGroundPlantPrototype(n, this.scene, seed),

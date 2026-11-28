@@ -968,95 +968,446 @@ test('Phase B polish: Lexan metallic clearCoat, SharedEnvironmentRig bloom/grain
   }
 });
 
-test('Game.create initializes cleanly with WebGPU detection and seamless WebGL fallback', async () => {
-  const prevOffscreen = (globalThis as Record<string, unknown>).OffscreenCanvas;
-  const noopCtx = new Proxy(
-    {
-      createLinearGradient: () => ({ addColorStop: () => {} }),
-      createRadialGradient: () => ({ addColorStop: () => {} }),
-      getImageData: () => ({ data: new Uint8ClampedArray(16) }),
-      measureText: () => ({ width: 10 }),
-      canvas: { width: 64, height: 64 },
-    },
-    {
-      get(target, prop) {
-        if (prop in target) return (target as Record<string, unknown>)[prop as string];
-        return () => {};
-      },
-    },
-  );
-  (globalThis as Record<string, unknown>).OffscreenCanvas = class {
-    constructor(public width: number, public height: number) {}
-    getContext() {
-      return noopCtx;
-    }
-  };
+test('Grass005 and Foliage001 PBR integration: valid UV atlas tufts, texture set loaders, and GrassSystem material wiring', async () => {
+  const { NullEngine, RawTexture, Scene, Texture, VertexBuffer } = await import('@babylonjs/core');
+  const { FOLIAGE001_BLADE_UVS, createFoliage001TuftGeometry } = await import('./assets/geometry/NatureGeometryBuilders');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+  const { GrassSystem } = await import('./environments/GrassSystem');
 
-  const { NullEngine } = await import('@babylonjs/core');
-  const engineProto = NullEngine.prototype as unknown as { _gl?: Record<string, unknown> };
-  const prevGl = engineProto._gl;
-  engineProto._gl = new Proxy(
-    {
-      UNSIGNED_BYTE: 5121,
-      FLOAT: 5126,
-      HALF_FLOAT: 5131,
-      RGBA: 6408,
-      TEXTURE_2D: 3553,
-      TEXTURE_CUBE_MAP: 34067,
-    },
-    {
-      get(target, prop) {
-        if (prop in target) return (target as Record<string, unknown>)[prop as string];
-        return () => {};
-      },
-    },
-  );
+  assert.equal(FOLIAGE001_BLADE_UVS.length, 9);
+  for (const r of FOLIAGE001_BLADE_UVS) {
+    assert.ok(r.u0 >= 0 && r.u1 <= 1 && r.u0 < r.u1, 'Foliage001 blade U bounds must stay in [0, 1]');
+    assert.ok(r.v0 >= 0 && r.v1 <= 1 && r.v0 < r.v1, 'Foliage001 blade V bounds must stay in [0, 1]');
+  }
 
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
   try {
-    const { Game } = await import('./core/Game');
-    const dummyCanvas = {
-      getContext: () => null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800 }),
-      style: {},
-      width: 800,
-      height: 600,
-    } as unknown as HTMLCanvasElement;
-
-    let screenChanged = false;
-    const game = await Game.create(
-      dummyCanvas,
-      {
-        difficulty: 'normal',
-        masterVolume: 0.5,
-        muted: false,
-        graphicsQuality: 'medium',
-        showTouchControls: false,
-      },
-      {
-        onScreenChange: () => { screenChanged = true; },
-        onHUDUpdate: () => {},
-        onCameraModeChange: () => {},
-      },
-    );
-
-    assert.ok(game, 'Game instance should be created');
-    assert.ok(game.track, 'Track should be generated');
-    assert.equal(typeof game.getRenderingCanvas, 'function', 'Game should expose getRenderingCanvas');
-    assert.ok(game.getRenderingCanvas(), 'Rendering canvas should be accessible');
-
-    game.startRace();
-    assert.ok(screenChanged, 'Screen change should fire on startRace');
-
-    game.dispose();
-  } finally {
-    engineProto._gl = prevGl;
-    if (prevOffscreen === undefined) {
-      delete (globalThis as Record<string, unknown>).OffscreenCanvas;
-    } else {
-      (globalThis as Record<string, unknown>).OffscreenCanvas = prevOffscreen;
+    for (const variety of [0, 1, 2] as const) {
+      const tuft = createFoliage001TuftGeometry(`testTuft_${variety}`, scene, variety, 3);
+      const uvs = tuft.getVerticesData(VertexBuffer.UVKind)!;
+      const uv2s = tuft.getVerticesData(VertexBuffer.UV2Kind)!;
+      const nrm = tuft.getVerticesData(VertexBuffer.NormalKind)!;
+      assert.ok(uvs.length > 0 && uv2s.length === uvs.length && nrm.length > 0);
+      for (let i = 0; i < uvs.length; i++) {
+        assert.ok(uvs[i] >= 0 && uvs[i] <= 1, `UV out of range: ${uvs[i]}`);
+        assert.ok(uv2s[i] >= 0 && uv2s[i] <= 1, `UV2 out of range: ${uv2s[i]}`);
+      }
+      assert.equal(uv2s[1], 0, 'Root vertex UV2.y must be 0');
+      assert.equal(uv2s[uv2s.length - 1], 1, 'Tip vertex UV2.y must be 1');
+      tuft.dispose();
     }
+
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, true);
+    const grassSet = texLib.getGrass005Textures(96, 96);
+    assert.equal(grassSet.albedo.uScale, 96);
+    assert.equal(grassSet.normal.vScale, 96);
+    assert.equal(grassSet.roughness.uScale, 96);
+    assert.equal(grassSet.ao.vScale, 96);
+
+    const foliageSet = texLib.getFoliage001Textures();
+    assert.equal(foliageSet.opacity.getAlphaFromRGB, true);
+    assert.equal(foliageSet.albedo.wrapU, Texture.CLAMP_ADDRESSMODE);
+    assert.equal(foliageSet.opacity.wrapV, Texture.CLAMP_ADDRESSMODE);
+
+    // GrassSystem with foliage001 textures builds foliage001GrassMat and protects shared textures on dispose
+    type GeoId = import('./assets/ProceduralGeometryLibrary').GeometryAssetId;
+    type GeoOpts = import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions;
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, true);
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    let sharedDisposed = false;
+    const origDispose = dummyTex.dispose.bind(dummyTex);
+    dummyTex.dispose = () => {
+      sharedDisposed = true;
+      origDispose();
+    };
+    const mockAssets = {
+      foliage001Albedo: dummyTex,
+      foliage001Normal: dummyTex,
+      foliage001Roughness: dummyTex,
+      foliage001Opacity: dummyTex,
+      getGeometry: (id: string, opts?: Record<string, unknown>) =>
+        geoLib.getGeometry(id as GeoId, opts as GeoOpts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+    const { Vector3 } = await import('@babylonjs/core');
+    const grass = new GrassSystem(track, scene, new Vector3(0.45, 0.78, 0.42), 'low', true, 'forest', mockAssets);
+    assert.ok(grass.clusterCount > 1000);
+    const foliageMat = scene.materials.find((m) => m.name === 'foliage001GrassMat');
+    assert.ok(foliageMat, 'GrassSystem must create foliage001GrassMat when Foliage001 textures are present');
+    grass.dispose();
+    assert.equal(sharedDisposed, false, 'GrassSystem.dispose() must not dispose shared AssetManager Foliage001 textures');
+  } finally {
+    scene.dispose();
+    engine.dispose();
   }
 });
+
+test('Bark012, LeafSet001, and PineNeedles001 tree PBR integration: UVs, seamless bark wrapping, loaders, materials, and shared reuse', async () => {
+  const { NullEngine, PBRMaterial, RawTexture, Scene, Texture, Vector3, VertexBuffer } = await import('@babylonjs/core');
+  const {
+    LEAFSET001_LEAF_UVS,
+    PINENEEDLES001_CLUSTER_UVS,
+    createBroadleafTrunkPrototype,
+    createBroadleafVolumetricClusterPrototype,
+    createConiferTrunkPrototype,
+    createConiferVolumetricWhorlPrototype,
+  } = await import('./assets/geometry/NatureGeometryBuilders');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralMaterialLibrary } = await import('./assets/ProceduralMaterialLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+  const { createDefaultCloudShadowState } = await import('./environments/CloudShadowPlugin');
+  const { buildForestVegetation } = await import('./environments/VegetationGenerator');
+
+  assert.equal(LEAFSET001_LEAF_UVS.length, 6);
+  for (const r of LEAFSET001_LEAF_UVS) {
+    assert.ok(r.u0 >= 0 && r.u1 <= 1 && r.u0 < r.u1, 'LeafSet001 U bounds must stay in [0, 1]');
+    assert.ok(r.v0 >= 0 && r.v1 <= 1 && r.v0 < r.v1, 'LeafSet001 V bounds must stay in [0, 1]');
+  }
+
+  assert.equal(PINENEEDLES001_CLUSTER_UVS.length, 10);
+  for (const r of PINENEEDLES001_CLUSTER_UVS) {
+    assert.ok(r.u0 >= 0 && r.u1 <= 1 && r.u0 < r.u1, 'PineNeedles001 U bounds must stay in [0, 1]');
+    assert.ok(r.v0 >= 0 && r.v1 <= 1 && r.v0 < r.v1, 'PineNeedles001 V bounds must stay in [0, 1]');
+  }
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    // 1. Verify cylindrical Bark012 trunk & branch UVs wrap seamlessly with integer U repeats & physical V length
+    const pineTrunk = createConiferTrunkPrototype('test_pineTrunk', 8.8, 0.42, scene, 101, false);
+    const pineUvs = pineTrunk.getVerticesData(VertexBuffer.UVKind)!;
+    let maxU = 0;
+    let maxV = 0;
+    for (let i = 0; i < pineUvs.length; i += 2) {
+      maxU = Math.max(maxU, pineUvs[i]);
+      maxV = Math.max(maxV, pineUvs[i + 1]);
+    }
+    assert.ok(Math.abs(maxU - Math.round(maxU)) < 1e-5 && maxU >= 1, `Trunk U wrap must be integer >= 1, got ${maxU}`);
+    assert.ok(maxV > 5.0, `Tall 8.8m trunk must tile Bark012 physically without vertical stretching, got maxV=${maxV}`);
+    pineTrunk.dispose();
+
+    const oakTrunk = createBroadleafTrunkPrototype('test_oakTrunk', scene, 707, false);
+    assert.ok(oakTrunk.getTotalVertices() > 0);
+    oakTrunk.dispose();
+
+    // 2. Verify LeafSet001 & PineNeedles001 volumetric clusters map cleanly inside [0..1] atlas rects
+    const oakCrown = createBroadleafVolumetricClusterPrototype('test_oakCrown', 2.15, scene, 909, 2);
+    const oakUvs = oakCrown.getVerticesData(VertexBuffer.UVKind)!;
+    assert.ok(oakUvs.length > 0);
+    for (let i = 0; i < oakUvs.length; i++) {
+      assert.ok(oakUvs[i] >= 0 && oakUvs[i] <= 1, `Broadleaf crown UV out of [0,1]: ${oakUvs[i]}`);
+    }
+    oakCrown.dispose();
+
+    const pineWhorl = createConiferVolumetricWhorlPrototype('test_pineWhorl', 3.2, 1.05, 0.48, 6, scene, 303, 2);
+    const whorlUvs = pineWhorl.getVerticesData(VertexBuffer.UVKind)!;
+    assert.ok(whorlUvs.length > 0);
+    for (let i = 0; i < whorlUvs.length; i++) {
+      assert.ok(whorlUvs[i] >= 0 && whorlUvs[i] <= 1, `Pine whorl UV out of [0,1]: ${whorlUvs[i]}`);
+    }
+    pineWhorl.dispose();
+
+    // 3. Verify texture sets & cache reuse in ProceduralTextureLibrary
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, true);
+    const barkSet = texLib.getBark012Textures();
+    assert.equal(barkSet, texLib.getBark012Textures(), 'Bark012 texture set must be cached & shared');
+    assert.equal(barkSet.albedo.wrapU, Texture.WRAP_ADDRESSMODE);
+    assert.equal(barkSet.ao.wrapV, Texture.WRAP_ADDRESSMODE);
+
+    const leafSet = texLib.getLeafSet001Textures();
+    assert.equal(leafSet, texLib.getLeafSet001Textures(), 'LeafSet001 texture set must be cached & shared');
+    assert.equal(leafSet.opacity.getAlphaFromRGB, true);
+    assert.equal(leafSet.albedo.wrapU, Texture.CLAMP_ADDRESSMODE);
+
+    const pineSet = texLib.getPineNeedles001Textures();
+    assert.equal(pineSet, texLib.getPineNeedles001Textures(), 'PineNeedles001 texture set must be cached & shared');
+    assert.equal(pineSet.opacity.getAlphaFromRGB, true);
+    assert.equal(pineSet.albedo.wrapV, Texture.CLAMP_ADDRESSMODE);
+
+    // 4. Verify shared material creation & protection across buildForestVegetation lifecycle
+    const matLib = new ProceduralMaterialLibrary(scene, registry, texLib, true);
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, true);
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    let sharedDisposed = false;
+    const origDispose = barkSet.albedo.dispose.bind(barkSet.albedo);
+    barkSet.albedo.dispose = () => {
+      sharedDisposed = true;
+      origDispose();
+    };
+
+    const sharedWind = { timeSec: 0, windVec: new Vector3(0.45, 0.55, 0.25) };
+    const sharedCloud = createDefaultCloudShadowState(true);
+    const mockAssets = {
+      bark012Albedo: barkSet.albedo,
+      bark012Normal: barkSet.normal,
+      bark012Roughness: barkSet.roughness,
+      bark012Ao: barkSet.ao,
+      leafSet001Albedo: leafSet.albedo,
+      leafSet001Normal: leafSet.normal,
+      leafSet001Roughness: leafSet.roughness,
+      leafSet001Opacity: leafSet.opacity,
+      pineNeedles001Albedo: pineSet.albedo,
+      pineNeedles001Normal: pineSet.normal,
+      pineNeedles001Roughness: pineSet.roughness,
+      pineNeedles001Opacity: pineSet.opacity,
+      fernFrondTex: dummyTex,
+      geometryLibrary: geoLib,
+      sharedCloudShadow: sharedCloud,
+      createPBRMaterial: (name: string, opts: import('./assets/ProceduralMaterialLibrary').PBRMaterialCreateOptions) =>
+        matLib.getOrCreatePBRMaterial(name, opts),
+      getMaterialPreset: (preset: import('./assets/ProceduralMaterialLibrary').MaterialPresetType, opts?: import('./assets/ProceduralMaterialLibrary').MaterialPresetOptions) =>
+        matLib.getPresetMaterial(preset, opts),
+      getGeometry: (id: import('./assets/ProceduralGeometryLibrary').GeometryAssetId, opts?: import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions) =>
+        geoLib.getGeometry(id, opts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+    const veg = buildForestVegetation(track, scene, mockAssets, null, 'low', true, sharedWind, sharedCloud);
+    assert.ok(veg.treeMeshes.length > 50, 'Forest must spawn pine, spruce, and broadleaf trees');
+
+    type PBRMat = import('@babylonjs/core').PBRMaterial;
+    const barkMat = scene.materials.find((m) => m.name === 'bark012SharedMat') as PBRMat;
+    const pineMat = scene.materials.find((m) => m.name === 'pineNeedles001PineMat') as PBRMat;
+    const spruceMat = scene.materials.find((m) => m.name === 'pineNeedles001SpruceMat') as PBRMat;
+    const oakMat = scene.materials.find((m) => m.name === 'leafSet001BroadleafMat') as PBRMat;
+
+    assert.ok(barkMat && barkMat.albedoTexture === barkSet.albedo && barkMat.ambientTexture === barkSet.ao);
+    assert.ok(pineMat && pineMat.opacityTexture === pineSet.opacity && pineMat.transparencyMode === PBRMaterial.MATERIAL_ALPHATEST);
+    assert.ok(spruceMat && spruceMat.opacityTexture === pineSet.opacity && spruceMat.bumpTexture === pineSet.normal);
+    assert.ok(oakMat && oakMat.opacityTexture === leafSet.opacity && oakMat.transparencyMode === PBRMaterial.MATERIAL_ALPHATEST);
+
+    veg.dispose();
+    assert.equal(sharedDisposed, false, 'VegetationResult.dispose() must not dispose shared AssetManager tree textures');
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('Level 05 Cascade Creek catalog entry, closed track geometry, 5 river fords, and AI autonomous completion', async () => {
+  const { ENVIRONMENT_CATALOG } = await import('./tracks/TrackConfig');
+  const { CASCADE_CREEK_TRACK } = await import('./levels/cascadeCreek');
+  const { CASCADE_WATER_LEVEL_Y } = await import('./environments/CascadeHydrology');
+
+  assert.equal(ENVIRONMENT_CATALOG.length, 5);
+  const cascadeEntry = ENVIRONMENT_CATALOG.find((e) => e.id === 'cascade');
+  assert.ok(cascadeEntry, 'ENVIRONMENT_CATALOG must include Cascade Creek as 5th circuit');
+  assert.equal(cascadeEntry!.locked, false);
+  assert.equal(cascadeEntry!.trackId, 'cascade-creek');
+  assert.equal(cascadeEntry!.name, 'Cascade Creek');
+
+  const track = createTrackFromDefinition(CASCADE_CREEK_TRACK);
+  assert.ok(track.totalLength > 680, `Expected Cascade Creek > 680m, got ${track.totalLength}`);
+  assert.equal(track.checkpoints.length, CASCADE_CREEK_TRACK.checkpointCount);
+
+  const start = track.sampleAtDistance(0);
+  const end = track.sampleAtDistance(track.totalLength - 0.01);
+  const gap = Math.hypot(
+    start.position.x - end.position.x,
+    start.position.y - end.position.y,
+    start.position.z - end.position.z,
+  );
+  assert.ok(gap < 1.0, `Cascade Creek loop must close cleanly, gap was ${gap}`);
+
+  assert.ok(track.samples.some((s) => s.isBridge), 'Cascade Creek must have an elevated timber bridge');
+  assert.ok(track.samples.some((s) => s.isRamp), 'Cascade Creek must have jump ramps');
+
+  // Verify all 5 stream ford clusters detect 'puddle' across full lateral road width and sit below water level
+  const fordDistances = [54.1, 154.7, 342.4, 542.4, 653.0];
+  for (const dist of fordDistances) {
+    const s = track.sampleAtDistance(dist);
+    assert.ok(
+      s.position.y < CASCADE_WATER_LEVEL_Y,
+      `Ford at dist=${dist} road crown (${s.position.y}) must dip below water level (${CASCADE_WATER_LEVEL_Y})`,
+    );
+    for (const lat of [-3.0, 0, 3.0]) {
+      const wx = s.position.x + s.flatRight.x * lat;
+      const wz = s.position.z + s.flatRight.z * lat;
+      const info = track.getSurfaceInfo(wx, wz, dist);
+      assert.equal(info.surface, 'puddle', `Ford at dist=${dist}, lat=${lat} must report puddle surface`);
+    }
+  }
+
+  // Verify AI navigates Cascade Creek autonomously across 5 river fords & bridge without getting stuck
+  const aiState = createVehiclePhysicsState('ai_cascade', false, VEHICLE_SPECS.truggy, track, 4, 1.5);
+  const ai = new AIDriver(DEFAULT_AI_CONFIGS[0]);
+  const manager = new RaceProgressManager(track, 1, [
+    { id: 'ai_cascade', name: 'Cascade Rival', isPlayer: false, archetype: 'truggy', paint: PAINT_OPTIONS[2] },
+  ]);
+
+  let finished = false;
+  for (let frame = 0; frame < 60 * 75; frame++) {
+    const input = ai.computeInput(aiState, [aiState], track, 'normal', 1 / 60);
+    stepVehiclePhysics(aiState, input, track, [], 1 / 60);
+    const res = manager.updateRacer(aiState, (frame * 1000) / 60);
+    if (res.raceFinished) {
+      finished = true;
+      break;
+    }
+  }
+  assert.equal(finished, true, 'AI must complete a full lap of Cascade Creek autonomously');
+});
+
+test('CascadeHydrology, Cascade WaterSystem waterfall & streams, multi-scale GrassSystem/Vegetation, and Waterfall audio', async () => {
+  const { NullEngine, RawTexture, Scene, Vector3 } = await import('@babylonjs/core');
+  const { CASCADE_CREEK_TRACK } = await import('./levels/cascadeCreek');
+  const {
+    CASCADE_WATERFALL,
+    CASCADE_WATER_LEVEL_Y,
+    evaluateCascadeSurroundingTerrain,
+    sampleCascadeHydrology,
+  } = await import('./environments/CascadeHydrology');
+  const { WaterSystem } = await import('./environments/WaterSystem');
+  const { generateGrassPlacements } = await import('./environments/GrassSystem');
+  const { buildForestVegetation } = await import('./environments/VegetationGenerator');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralMaterialLibrary } = await import('./assets/ProceduralMaterialLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+
+  const track = createTrackFromDefinition(CASCADE_CREEK_TRACK);
+
+  // 1. Verify hydrology terrain sculpting: waterfall cliff behind crest, deep plunge pool, bridge gorge clearance
+  const cliffSample = track.findClosestSample(CASCADE_WATERFALL.crestX, 173);
+  const cliffY = evaluateCascadeSurroundingTerrain(
+    CASCADE_WATERFALL.crestX,
+    173,
+    cliffSample.sample,
+    Math.abs(cliffSample.lateralOffset),
+    cliffSample.sample.width * 0.5,
+    track.bounds,
+  );
+  assert.ok(cliffY > 11.5, `Waterfall cliff behind crest must rise high (>11.5m), got ${cliffY}`);
+
+  const poolHydro = sampleCascadeHydrology(CASCADE_WATERFALL.poolX, CASCADE_WATERFALL.poolZ);
+  assert.equal(poolHydro.inPool, true);
+  assert.equal(poolHydro.inStreamChannel, true);
+  const poolSample = track.findClosestSample(CASCADE_WATERFALL.poolX, CASCADE_WATERFALL.poolZ);
+  const poolBedY = evaluateCascadeSurroundingTerrain(
+    CASCADE_WATERFALL.poolX,
+    CASCADE_WATERFALL.poolZ,
+    poolSample.sample,
+    Math.abs(poolSample.lateralOffset),
+    poolSample.sample.width * 0.5,
+    track.bounds,
+  );
+  assert.ok(poolBedY < CASCADE_WATER_LEVEL_Y - 0.3, `Plunge pool bed (${poolBedY}) must sit below water level`);
+
+  // 2. Verify WaterSystem constructs 3 stream ribbons, plunge pool, and animated waterfall cleanly
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const water = new WaterSystem(
+      track,
+      scene,
+      new Vector3(0.45, 0.78, 0.42).normalize(),
+      false,
+      true,
+      { quality: 'high' },
+    );
+    const streamMeshCount = scene.meshes.filter((m) => m.name.startsWith('cascadeStream_')).length;
+    assert.equal(streamMeshCount, 3, 'Cascade Creek must construct all 3 cross-stream ribbons');
+    assert.ok(scene.getMeshByName('cascadePlungePool'), 'Cascade Creek must construct plunge pool disk');
+    assert.ok(scene.getMeshByName('cascadeWaterfallUpper'), 'Cascade Creek must construct upper waterfall sheet');
+    assert.ok(scene.getMeshByName('cascadeWaterfallLower'), 'Cascade Creek must construct lower waterfall sheet');
+    assert.equal(water.puddles.length, 15, 'All 15 ford splash zones must stay active for vehicle splash detection');
+    assert.equal(
+      scene.meshes.filter((m) => m.name.startsWith('puddle_')).length,
+      0,
+      'Stream fords must reuse flowing river ribbon instead of duplicate floating puddle discs',
+    );
+    water.dispose();
+
+    // 3. Verify GrassSystem stream exclusion & wider randomized scale ratio on cascade
+    const grass = generateGrassPlacements(track, { targetCount: 900, seed: 99, preset: 'forest' });
+    let minScaleY = Infinity;
+    let maxScaleY = 0;
+    for (const g of grass) {
+      const h = sampleCascadeHydrology(g.x, g.z);
+      assert.equal(h.inPool, false, 'Grass must not grow inside waterfall plunge pool');
+      assert.ok(h.distToStream >= h.streamHalfWidth - 0.5, 'Grass must stay clear of submerged stream centerlines');
+      minScaleY = Math.min(minScaleY, g.scaleY);
+      maxScaleY = Math.max(maxScaleY, g.scaleY);
+    }
+    assert.ok(maxScaleY / minScaleY > 2.2, `Cascade grass must have wide size variation, got ${minScaleY.toFixed(2)}..${maxScaleY.toFixed(2)}`);
+
+    // 4. Verify VegetationGenerator spawns waterfall cliffs, multi-scale boulders, and varied-scale trees
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, true);
+    const matLib = new ProceduralMaterialLibrary(scene, registry, texLib, true);
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, true);
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const barkSet = texLib.getBark012Textures();
+    const leafSet = texLib.getLeafSet001Textures();
+    const pineSet = texLib.getPineNeedles001Textures();
+    const sharedWind = { timeSec: 0, windVec: new Vector3(0.4, 0.5, 0.2) };
+    const sharedCloud = createDefaultCloudShadowState(true);
+    const mockAssets = {
+      bark012Albedo: barkSet.albedo,
+      bark012Normal: barkSet.normal,
+      bark012Roughness: barkSet.roughness,
+      bark012Ao: barkSet.ao,
+      leafSet001Albedo: leafSet.albedo,
+      leafSet001Normal: leafSet.normal,
+      leafSet001Roughness: leafSet.roughness,
+      leafSet001Opacity: leafSet.opacity,
+      pineNeedles001Albedo: pineSet.albedo,
+      pineNeedles001Normal: pineSet.normal,
+      pineNeedles001Roughness: pineSet.roughness,
+      pineNeedles001Opacity: pineSet.opacity,
+      fernFrondTex: dummyTex,
+      geometryLibrary: geoLib,
+      sharedCloudShadow: sharedCloud,
+      createPBRMaterial: (name: string, opts: import('./assets/ProceduralMaterialLibrary').PBRMaterialCreateOptions) =>
+        matLib.getOrCreatePBRMaterial(name, opts),
+      getMaterialPreset: (preset: import('./assets/ProceduralMaterialLibrary').MaterialPresetType, opts?: import('./assets/ProceduralMaterialLibrary').MaterialPresetOptions) =>
+        matLib.getPresetMaterial(preset, opts),
+      getGeometry: (id: import('./assets/ProceduralGeometryLibrary').GeometryAssetId, opts?: import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions) =>
+        geoLib.getGeometry(id, opts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const veg = buildForestVegetation(track, scene, mockAssets, null, 'low', true, sharedWind, sharedCloud);
+    const treeColliders = veg.colliders.filter((c) => c.kind === 'tree');
+    const rockColliders = veg.colliders.filter((c) => c.kind === 'rock');
+    assert.ok(treeColliders.length > 40);
+    assert.ok(rockColliders.length > 35, 'Cascade must generate multi-scale canyon boulders & waterfall cliff outcrops');
+
+    let minTreeR = Infinity;
+    let maxTreeR = 0;
+    for (const c of treeColliders) {
+      const h = sampleCascadeHydrology(c.x, c.z);
+      assert.equal(h.inStreamChannel, false, `Tree collider at (${c.x.toFixed(1)}, ${c.z.toFixed(1)}) must not stand inside water channel`);
+      minTreeR = Math.min(minTreeR, c.radius);
+      maxTreeR = Math.max(maxTreeR, c.radius);
+    }
+    assert.ok(maxTreeR / minTreeR > 2.2, `Cascade trees must show wide randomized trunk sizes, got ${minTreeR.toFixed(2)}..${maxTreeR.toFixed(2)}`);
+
+    const hasWaterfallCliff = scene.meshes.some((m) => m.name.startsWith('wfCliff_'));
+    assert.equal(hasWaterfallCliff, true, 'Cascade Creek must construct sculpted waterfall cliff crags');
+    veg.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+
+  // 5. Verify Cascade spatial water audio gain responds near waterfall & fords while preserving Forest preset
+  const nearWaterfall = computeStreamAudioGain(CASCADE_WATERFALL.poolX, CASCADE_WATERFALL.poolZ + 4, 'cascade');
+  const nearFord1 = computeStreamAudioGain(0, 44, 'cascade');
+  const farCascade = computeStreamAudioGain(500, 500, 'cascade');
+  assert.ok(nearWaterfall > 0.9, `Expected high waterfall audio gain near plunge pool, got ${nearWaterfall}`);
+  assert.ok(nearFord1 > 0.5, `Expected clear stream audio gain at Ford #1, got ${nearFord1}`);
+  assert.equal(farCascade, 0);
+  assert.equal(computeStreamAudioGain(140, 125, 'forest'), 1);
+});
+
+
+
+
 

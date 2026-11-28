@@ -11,6 +11,7 @@ import {
 import { AssetManager } from '../core/AssetManager';
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import { CloudShadowUniformState } from './CloudShadowPlugin';
+import { CASCADE_WATER_LEVEL_Y, sampleCascadeHydrology } from './CascadeHydrology';
 import type { GraphicsQuality, TrackSample } from '../types/game';
 
 export interface TerrainVisuals {
@@ -144,6 +145,9 @@ export function buildForestTerrain(
   const wetRockMatrices: Matrix[] = [];
   const rootMatrices: Matrix[] = [];
 
+  const isCascade = track.definition.environmentId === 'cascade';
+  const maxCobbles = isCascade ? 360 : 180;
+
   for (let iz = 0; iz <= seg; iz++) {
     const vz = iz / seg;
     const z = minZ + (maxZ - minZ) * vz;
@@ -162,50 +166,72 @@ export function buildForestTerrain(
       const biomeN = terrainFbm2(x * 0.045, z * 0.045, 3);
       const subN = terrainFbm2(x * 0.14 + 5.1, z * 0.14 - 3.7, 2);
 
-      let r = 0.72 + (biomeN - 0.5) * 0.14;
-      let g = 0.8 + (biomeN - 0.5) * 0.12 - (subN - 0.5) * 0.06;
-      let b = 0.64 + (biomeN - 0.5) * 0.08;
+      let r = 0.96 + (biomeN - 0.5) * 0.14;
+      let g = 1.0 + (biomeN - 0.5) * 0.10 - (subN - 0.5) * 0.06;
+      let b = 0.92 + (biomeN - 0.5) * 0.10;
 
-      const inCreekZone = Math.hypot((x - 141) / 42, (z - 125) / 16) < 1.25;
-      if (inCreekZone && y < 0.9) {
-        const wetT = Math.max(0, Math.min(1, (0.9 - y) / 0.45));
-        r = 0.62 - wetT * 0.3;
-        g = 0.66 - wetT * 0.34;
-        b = 0.54 - wetT * 0.28;
+      const hydro = isCascade ? sampleCascadeHydrology(x, z) : null;
+      const inCreekZone = hydro
+        ? hydro.distToStream < hydro.streamHalfWidth + 4.2 || hydro.distToPool < 16.5
+        : Math.hypot((x - 141) / 42, (z - 125) / 16) < 1.25;
+      const wetCeilingY = hydro ? CASCADE_WATER_LEVEL_Y + 0.50 : 0.9;
+
+      if (hydro && hydro.waterfallCliffWeight > 0.14 && y > 2.2) {
+        const cliffT = Math.min(1, (hydro.waterfallCliffWeight - 0.14) / 0.52);
+        const mossStreak = Math.max(0, subN - 0.52) * 0.72;
+        r = r * (1 - cliffT * 0.62) + (0.56 - mossStreak * 0.14) * (cliffT * 0.62);
+        g = g * (1 - cliffT * 0.62) + (0.58 + mossStreak * 0.14) * (cliffT * 0.62);
+        b = b * (1 - cliffT * 0.62) + (0.56 - mossStreak * 0.18) * (cliffT * 0.62);
+      } else if (inCreekZone && y < wetCeilingY) {
+        const wetT = Math.max(0, Math.min(1, (wetCeilingY - y) / 0.48));
+        r = 0.72 - wetT * 0.34;
+        g = 0.72 - wetT * 0.36;
+        b = 0.62 - wetT * 0.30;
       } else if (absLat < halfW + 3.6 && !closest.sample.isBridge) {
         const t = Math.max(0, (absLat - halfW) / 3.6);
-        r = 0.66 + t * 0.06;
-        g = 0.58 + t * 0.2;
-        b = 0.44 + t * 0.2;
+        r = 0.88 + t * 0.08;
+        g = 0.76 + t * 0.24;
+        b = 0.58 + t * 0.34;
       } else if (y > 9.5) {
         const screeT = Math.min(1, (y - 9.5) / 14.0);
-        r = r * (1 - screeT * 0.45) + 0.52 * screeT * 0.45;
-        g = g * (1 - screeT * 0.45) + 0.50 * screeT * 0.45;
-        b = b * (1 - screeT * 0.45) + 0.47 * screeT * 0.45;
+        r = r * (1 - screeT * 0.45) + 0.68 * screeT * 0.45;
+        g = g * (1 - screeT * 0.45) + 0.66 * screeT * 0.45;
+        b = b * (1 - screeT * 0.45) + 0.62 * screeT * 0.45;
       }
       colors.push(r, g, b, 1.0);
 
       if (quality !== 'low' && absLat > halfW + 2.4 && Math.abs(x) < 195 && Math.abs(z) < 230) {
         const hVal = hash2(Math.round(x * 1.7), Math.round(z * 1.7));
-        if (inCreekZone && y < 0.94 && y > 0.26 && hVal > 0.72 && dryRockMatrices.length + wetRockMatrices.length < 180) {
+        const cobbleChance = hydro?.inStreamChannel ? 0.64 : 0.72;
+        if (
+          inCreekZone &&
+          y < wetCeilingY + 0.08 &&
+          y > -0.6 &&
+          hVal > cobbleChance &&
+          dryRockMatrices.length + wetRockMatrices.length < maxCobbles
+        ) {
           const rx = x + (hVal - 0.5) * 1.1;
           const ry = y - 0.04;
           const rz = z + ((hVal * 3.1) % 1 - 0.5) * 0.9;
-          const sc = 0.45 + ((hVal * 3.7) % 0.65);
+          const sc = isCascade ? 0.26 + ((hVal * 4.3) % 1.05) : 0.45 + ((hVal * 3.7) % 0.65);
+          const sxMul = isCascade ? 0.78 + ((hVal * 7.3) % 0.52) : 1.0;
+          const syMul = isCascade ? 0.58 + ((hVal * 5.9) % 0.48) : 1.0;
+          const szMul = isCascade ? 0.82 + ((hVal * 8.9) % 0.48) : 1.0;
           const yaw = hVal * Math.PI * 2;
           const mat = Matrix.Compose(
-            new Vector3(sc, sc, sc),
+            new Vector3(sc * sxMul, sc * syMul, sc * szMul),
             Quaternion.RotationYawPitchRoll(yaw, 0.08, 0.06),
             new Vector3(rx, ry, rz),
           );
-          if (y < 0.66) wetRockMatrices.push(mat);
+          if (y < (hydro ? CASCADE_WATER_LEVEL_Y + 0.28 : 0.66)) wetRockMatrices.push(mat);
           else dryRockMatrices.push(mat);
-        } else if (y >= 0.95 && hVal > 0.985 && rootMatrices.length < 75) {
-          const len = 0.9 + ((hVal * 17) % 1.3);
+        } else if (y >= 0.95 && hVal > 0.985 && rootMatrices.length < (isCascade ? 95 : 75)) {
+          const len = isCascade ? 0.65 + ((hVal * 19) % 1.45) : 0.9 + ((hVal * 17) % 1.3);
+          const thick = isCascade ? 0.72 + ((hVal * 13) % 0.75) : 1.0;
           const yaw = (hVal * 11) % (Math.PI * 2);
           rootMatrices.push(
             Matrix.Compose(
-              new Vector3(1, len, 1),
+              new Vector3(thick, len, thick),
               Quaternion.RotationYawPitchRoll(yaw, 0, Math.PI * 0.47),
               new Vector3(x, y - 0.03, z),
             ),
@@ -241,12 +267,20 @@ export function buildForestTerrain(
   terrainMesh.parent = root;
   terrainMesh.receiveShadows = true;
 
-  // Shared Forest Floor PBR Material from ProceduralMaterialLibrary
-  const terrainMat = assets.getMaterialPreset('forestFloor', {
+  // Grass005 2K PBR Ground Material with normal, roughness, AO, anti-tiling slope/creek blend & cloud shadow
+  const terrainMat = assets.createPBRMaterial('forestGrass005TerrainMat', {
     variant: 'terrain',
     quality,
-    uScale: 64,
-    vScale: 64,
+    color: Color3.White(),
+    albedoTex: assets.grass005Albedo,
+    bumpTex: assets.grass005Normal,
+    roughnessTex: assets.grass005Roughness,
+    ambientTex: assets.grass005Ao,
+    ambientStrength: 0.85,
+    roughness: 1.0,
+    metallic: 0.0,
+    bumpLevel: 1.15,
+    dirtMode: 'forestFloor',
     cloudShadow: cs,
   });
   terrainMesh.material = terrainMat;
@@ -295,11 +329,15 @@ export function buildForestTerrain(
   }
 
   if (rootMatrices.length > 0) {
-    const rootMat = assets.createPBRMaterial('forestRootMat', {
-      albedoTex: assets.barkAlbedo,
-      bumpTex: assets.barkNormal,
-      color: new Color3(0.72, 0.64, 0.54),
-      roughness: 0.9,
+    const rootMat = assets.createPBRMaterial('forestRootBark012Mat', {
+      albedoTex: assets.bark012Albedo,
+      bumpTex: assets.bark012Normal,
+      roughnessTex: assets.bark012Roughness,
+      ambientTex: assets.bark012Ao,
+      ambientStrength: 0.85,
+      bumpLevel: 1.0,
+      color: new Color3(0.84, 0.80, 0.74),
+      roughness: 1.0,
       metallic: 0.0,
       cloudShadow: cs,
     });

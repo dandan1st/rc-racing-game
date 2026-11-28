@@ -13,6 +13,10 @@ import {
   VegetationWindPlugin,
   type WindUniformState,
 } from '../environments/VegetationWindPlugin';
+import {
+  TreeFoliagePlugin,
+  type TreeFoliageShaderMode,
+} from '../environments/TreeFoliagePlugin';
 import type { GraphicsQuality } from '../types/game';
 import type { AssetRegistry } from './AssetRegistry';
 import type { ProceduralTextureLibrary, SurfaceTextureKind } from './ProceduralTextureLibrary';
@@ -37,8 +41,20 @@ export interface PBRMaterialCreateOptions {
   albedoTex?: BaseTexture;
   bumpTex?: BaseTexture;
   metallicTex?: BaseTexture;
+  roughnessTex?: BaseTexture;
+  ambientTex?: BaseTexture;
+  ambientStrength?: number;
+  opacityTex?: BaseTexture;
+  opacityFromRGB?: boolean;
+  alphaCutOff?: number;
+  twoSidedLighting?: boolean;
+  subSurfaceTint?: Color3;
+  subSurfaceIntensity?: number;
+  treeFoliageMode?: TreeFoliageShaderMode;
   roughness?: number;
   metallic?: number;
+  specularIntensity?: number;
+  environmentIntensity?: number;
   emissive?: Color3;
   alpha?: number;
   alphaCutout?: boolean;
@@ -335,12 +351,23 @@ export class ProceduralMaterialLibrary {
           albedo: opts.albedoTex?.name ?? 'none',
           bump: opts.bumpTex?.name ?? 'none',
           metallicTex: opts.metallicTex?.name ?? 'none',
+          roughnessTex: opts.roughnessTex?.name ?? 'none',
+          ambientTex: opts.ambientTex?.name ?? 'none',
+          ambientStrength: opts.ambientStrength ?? 0.85,
+          opacityTex: opts.opacityTex?.name ?? 'none',
+          opacityFromRGB: opts.opacityFromRGB ?? true,
+          alphaCutOff: opts.alphaCutOff ?? 0.38,
+          twoSidedLighting: Boolean(opts.twoSidedLighting),
+          treeFoliageMode: opts.treeFoliageMode ?? 'none',
           roughness: opts.roughness ?? 0.65,
           metallic: opts.metallic ?? 0.04,
+          specularIntensity: opts.specularIntensity ?? 1.0,
+          environmentIntensity: opts.environmentIntensity ?? 1.0,
           emissive: colorSig(opts.emissive),
           alpha: opts.alpha ?? 1,
           alphaCutout: Boolean(opts.alphaCutout),
           backFaceCulling: opts.backFaceCulling ?? true,
+          bumpLevel: opts.bumpLevel ?? 0.85,
           dirtMode: opts.dirtMode ?? 'none',
           hasCloudShadow: Boolean(opts.cloudShadow),
           cloudShadowIntensity: opts.cloudShadowIntensity ?? 1.0,
@@ -367,21 +394,52 @@ export class ProceduralMaterialLibrary {
       mat.useRoughnessFromMetallicTextureAlpha = false;
       mat.useRoughnessFromMetallicTextureGreen = true;
       mat.useAmbientOcclusionFromMetallicTextureRed = true;
+    } else if (opts.roughnessTex) {
+      mat.metallicTexture = opts.roughnessTex;
+      mat.useRoughnessFromMetallicTextureAlpha = false;
+      mat.useRoughnessFromMetallicTextureGreen = true;
+      mat.useMetallnessFromMetallicTextureBlue = false;
+    }
+    if (opts.ambientTex) {
+      mat.ambientTexture = opts.ambientTex;
+      mat.ambientTextureStrength = opts.ambientStrength ?? 0.85;
     }
     mat.roughness = opts.roughness ?? 0.65;
     mat.metallic = opts.metallic ?? 0.04;
+    if (opts.specularIntensity !== undefined) {
+      mat.specularIntensity = opts.specularIntensity;
+    }
+    if (opts.environmentIntensity !== undefined) {
+      mat.environmentIntensity = opts.environmentIntensity;
+    }
     if (opts.emissive) mat.emissiveColor = opts.emissive.clone();
-    if (opts.alphaCutout && opts.albedoTex) {
-      mat.albedoTexture = opts.albedoTex;
-      mat.useAlphaFromAlbedoTexture = true;
+    if (opts.twoSidedLighting !== undefined) {
+      mat.twoSidedLighting = opts.twoSidedLighting;
+    }
+    if (opts.alphaCutout && (opts.opacityTex || opts.albedoTex)) {
+      if (opts.opacityTex) {
+        mat.opacityTexture = opts.opacityTex;
+        if (opts.opacityFromRGB ?? true) {
+          mat.opacityTexture.getAlphaFromRGB = true;
+        }
+        mat.useAlphaFromAlbedoTexture = false;
+      } else if (opts.albedoTex) {
+        mat.albedoTexture = opts.albedoTex;
+        mat.useAlphaFromAlbedoTexture = true;
+      }
       mat.transparencyMode = PBRMaterial.MATERIAL_ALPHATEST;
-      mat.alphaCutOff = 0.38;
+      mat.alphaCutOff = opts.alphaCutOff ?? 0.38;
       if (!this.isSoftwareGl) {
         mat.subSurface.isTranslucencyEnabled = true;
-        mat.subSurface.translucencyIntensity = 0.35;
+        mat.subSurface.translucencyIntensity = opts.subSurfaceIntensity ?? 0.35;
+        if (opts.subSurfaceTint) {
+          mat.subSurface.tintColor = opts.subSurfaceTint.clone();
+        }
       } else {
         mat.maxSimultaneousLights = 2;
-        mat.environmentIntensity = 0.55;
+        if (opts.environmentIntensity === undefined) {
+          mat.environmentIntensity = 0.45;
+        }
       }
     } else if (opts.alpha !== undefined && opts.alpha < 1) {
       mat.alpha = opts.alpha;
@@ -395,6 +453,9 @@ export class ProceduralMaterialLibrary {
     }
     if (opts.wind && opts.windConfig) {
       new VegetationWindPlugin(mat, opts.wind, opts.windConfig);
+    }
+    if (opts.treeFoliageMode) {
+      new TreeFoliagePlugin(mat, opts.treeFoliageMode);
     }
     if (opts.cloudShadow) {
       new CloudShadowPlugin(mat, opts.cloudShadow, opts.cloudShadowIntensity ?? 1.0);

@@ -1,3 +1,4 @@
+import { CASCADE_STREAMS, CASCADE_WATERFALL } from '../environments/CascadeHydrology';
 import type { WindSample } from '../environments/WindSystem';
 import type {
   ObstacleCollider,
@@ -6,7 +7,7 @@ import type {
   VehiclePhysicsState,
 } from '../types/game';
 
-export type AudioEnvironmentPreset = 'forest' | 'city' | 'school';
+export type AudioEnvironmentPreset = 'forest' | 'city' | 'school' | 'cascade';
 export type CollisionAudioKind = 'car' | 'obstacle' | 'wall' | 'landing';
 
 export interface VehicleMotorAudioProfile {
@@ -269,10 +270,39 @@ export function getSurfaceAudioProfile(surface: SurfaceType): SurfaceAudioProfil
 }
 
 /**
- * Pure spatial proximity curve for the running creek stream under the wooden bridge (x=140, z=125).
+ * Pure spatial proximity curve for running streams and waterfall audio.
  * Returns normalized gain multiplier in [0 .. 1].
  */
-export function computeStreamAudioGain(x: number, z: number): number {
+export function computeStreamAudioGain(
+  x: number,
+  z: number,
+  preset: AudioEnvironmentPreset = 'forest',
+): number {
+  if (preset === 'cascade') {
+    const wfDist = Math.hypot(x - CASCADE_WATERFALL.poolX, z - (CASCADE_WATERFALL.poolZ + 5));
+    const wfNorm = wfDist < 95 ? 1 - wfDist / 95 : 0;
+    const wfGain = wfNorm * wfNorm;
+
+    let minStreamDist = Infinity;
+    for (let s = 0; s < CASCADE_STREAMS.length; s++) {
+      const pts = CASCADE_STREAMS[s].points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const vx = pts[i + 1].x - pts[i].x;
+        const vz = pts[i + 1].z - pts[i].z;
+        const lenSq = vx * vx + vz * vz;
+        const t =
+          lenSq > 1e-6
+            ? Math.max(0, Math.min(1, ((x - pts[i].x) * vx + (z - pts[i].z) * vz) / lenSq))
+            : 0;
+        const d = Math.hypot(x - (pts[i].x + vx * t), z - (pts[i].z + vz * t));
+        if (d < minStreamDist) minStreamDist = d;
+      }
+    }
+    const stNorm = minStreamDist < 48 ? 1 - minStreamDist / 48 : 0;
+    const stGain = stNorm * stNorm * 0.72;
+    return Math.min(1, Math.max(wfGain, stGain));
+  }
+
   const dx = Math.max(0, Math.abs(x - 140) - 24);
   const dz = Math.max(0, Math.abs(z - 125) - 6);
   const dist = Math.hypot(dx, dz);
@@ -534,10 +564,11 @@ export class AudioManager {
     this.envPreset = preset;
     if (this.initialized && this.ctx) {
       const t = this.ctx.currentTime;
-      if (preset !== 'forest') {
+      const isWildWater = preset === 'forest' || preset === 'cascade';
+      if (!isWildWater) {
         this.streamGain?.gain.setTargetAtTime(0, t, 0.1);
       }
-      if (preset === 'forest') {
+      if (isWildWater) {
         this.cityBedGain?.gain.setTargetAtTime(0, t, 0.1);
       }
     }
@@ -576,15 +607,16 @@ export class AudioManager {
 
     const t = this.ctx.currentTime;
     const strengthNorm = Math.min(1.5, Math.max(0.2, wind.strength));
+    const isWildWater = this.envPreset === 'forest' || this.envPreset === 'cascade';
 
-    // Wind intensity & pitch vary by environment preset (canyon gusts in city, canopy rustle in forest/school)
+    // Wind intensity & pitch vary by environment preset (canyon gusts in city, canopy rustle in forest/cascade/school)
     const windBase = this.envPreset === 'city' ? 0.025 : this.envPreset === 'school' ? 0.018 : 0.022;
     const windPitch = this.envPreset === 'city' ? 320 + wind.gustFactor * 340 : 250 + wind.gustFactor * 260;
     this.windGain?.gain.setTargetAtTime(windBase * (0.65 + strengthNorm * 0.72), t, 0.14);
     this.windFilter?.frequency.setTargetAtTime(windPitch, t, 0.18);
 
-    // Leaf canopy rustle (prominent in Forest, gentle in School, silent in concrete City)
-    const leafScale = this.envPreset === 'forest' ? 1.0 : this.envPreset === 'school' ? 0.45 : 0.06;
+    // Leaf canopy rustle (prominent in Forest/Cascade, gentle in School, silent in concrete City)
+    const leafScale = isWildWater ? 1.0 : this.envPreset === 'school' ? 0.45 : 0.06;
     const rustleBase = (this.activeInRace ? 0.011 : 0.008) * leafScale;
     this.leafRustleGain?.gain.setTargetAtTime(
       rustleBase * (0.4 + wind.gustFactor * 1.45),
@@ -593,13 +625,17 @@ export class AudioManager {
     );
     this.leafRustleFilter?.frequency.setTargetAtTime(1750 + wind.gustFactor * 950, t, 0.18);
 
-    // Spatialized creek stream only in Forest Rush
-    if (this.envPreset === 'forest') {
-      const streamProx = computeStreamAudioGain(listenerPos.x, listenerPos.z);
-      const targetStreamVol = streamProx * (this.activeInRace ? 0.095 : 0.07);
+    // Spatialized creek streams & waterfall roar in Forest Rush and Cascade Creek
+    if (isWildWater) {
+      const streamProx = computeStreamAudioGain(listenerPos.x, listenerPos.z, this.envPreset);
+      const baseStreamCap =
+        this.envPreset === 'cascade'
+          ? (this.activeInRace ? 0.115 : 0.085)
+          : (this.activeInRace ? 0.095 : 0.07);
+      const targetStreamVol = streamProx * baseStreamCap;
       this.streamGain?.gain.setTargetAtTime(targetStreamVol, t, 0.12);
       this.streamFilter?.frequency.setTargetAtTime(
-        820 + Math.sin(t * 2.7) * 140 + streamProx * 260,
+        (this.envPreset === 'cascade' ? 760 : 820) + Math.sin(t * 2.7) * 140 + streamProx * 320,
         t,
         0.12,
       );
@@ -615,14 +651,13 @@ export class AudioManager {
       );
     }
 
-    // Birds in Forest (frequent) and School courtyard (occasional), omitted in dense City downtown
+    // Birds in Forest/Cascade (frequent) and School courtyard (occasional), omitted in dense City downtown
     if (!this.muted && this.envPreset !== 'city') {
       this.birdCooldownSec -= dt;
       if (this.birdCooldownSec <= 0) {
-        this.birdCooldownSec =
-          this.envPreset === 'forest'
-            ? 6.0 + Math.random() * 7.0
-            : 11.0 + Math.random() * 10.0;
+        this.birdCooldownSec = isWildWater
+          ? 6.0 + Math.random() * 7.0
+          : 11.0 + Math.random() * 10.0;
         this.playBirdChirp(this.envPreset === 'school' ? 0.65 : 1.0);
       }
     }

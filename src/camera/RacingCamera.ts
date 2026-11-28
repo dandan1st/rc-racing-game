@@ -18,7 +18,8 @@ export function computeChaseCameraGroundHeight(
   hintDistance: number,
 ): number {
   const surfInfo = track.getSurfaceInfo(x, z, hintDistance);
-  if (track.definition.environmentId === 'forest' && !surfInfo.onTrack && !surfInfo.onBridge) {
+  const envId = track.definition.environmentId;
+  if ((envId === 'forest' || envId === 'cascade') && !surfInfo.onTrack && !surfInfo.onBridge) {
     const absLat = Math.abs(surfInfo.lateralOffset);
     const halfW = surfInfo.sample.width * 0.5;
     const forestY = evaluateForestTerrainHeight(x, z, track, surfInfo.sample, absLat, halfW);
@@ -106,6 +107,26 @@ export class RacingCamera {
     Vector3.LerpToRef(this.currentTarget, desiredTarget, k, this.currentTarget);
 
     this.camera.fov = lerp(this.camera.fov, 0.78, 1 - Math.exp(-4 * dt));
+    this.camera.position.copyFrom(this.currentPos);
+    this.camera.setTarget(this.currentTarget);
+  }
+
+  public snapFlyoverTo(track: GeneratedTrack, dist: number): void {
+    this.flyoverDistance = track.wrapDistance(dist);
+    const camSample = track.sampleAtDistance(this.flyoverDistance);
+    const lookSample = track.sampleAtDistance(this.flyoverDistance + 24);
+    const sideWave = Math.sin(this.flyoverDistance * 0.025) * 7.5;
+    this.currentPos.set(
+      camSample.position.x + camSample.flatRight.x * sideWave,
+      camSample.position.y + 4.8,
+      camSample.position.z + camSample.flatRight.z * sideWave,
+    );
+    this.currentTarget.set(
+      lookSample.position.x,
+      lookSample.position.y + 2.4,
+      lookSample.position.z,
+    );
+    this.camera.fov = 0.78;
     this.camera.position.copyFrom(this.currentPos);
     this.camera.setTarget(this.currentTarget);
   }

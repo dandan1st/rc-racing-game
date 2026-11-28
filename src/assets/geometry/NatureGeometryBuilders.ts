@@ -73,6 +73,18 @@ export function buildTaperedBarkBranch(
   const indices: number[] = [];
 
   const rings = path.length;
+  const cumLengths: number[] = [0];
+  for (let r = 1; r < rings; r++) {
+    cumLengths.push(cumLengths[r - 1] + Vector3.Distance(path[r - 1], path[r]));
+  }
+  const totalLen = Math.max(0.05, cumLengths[rings - 1]);
+  let radSum = 0;
+  for (let r = 0; r < rings; r++) radSum += radii[r];
+  const meanRadius = radSum / Math.max(1, rings);
+  // Tile physically every 1.15m longitudinally and round circumference wraps to an exact integer for a zero-seam wrap
+  const tileMeters = 1.15;
+  const uTiles = Math.max(1, Math.round((2 * Math.PI * meanRadius) / tileMeters));
+
   for (let r = 0; r < rings; r++) {
     const t = r / (rings - 1);
     const p = path[r];
@@ -89,6 +101,7 @@ export function buildTaperedBarkBranch(
     const baseRad = radii[r];
     const flareAmt = rootFlare * Math.pow(Math.max(0, 1 - t * 3.8), 1.8);
     const ao = 0.62 + Math.min(1, t * 2.4) * 0.38;
+    const vCoord = cumLengths[r] / tileMeters;
 
     for (let c = 0; c <= tessellation; c++) {
       const ang = (c / tessellation) * Math.PI * 2;
@@ -102,7 +115,7 @@ export function buildTaperedBarkBranch(
         p.y + (right.y * cosA + fwd.y * sinA) * rad,
         p.z + (right.z * cosA + fwd.z * sinA) * rad,
       );
-      uvs.push(c / tessellation, t * 2.2);
+      uvs.push((c / tessellation) * uTiles, vCoord);
       colors.push(ao, ao * 0.98, ao * 0.95, 1.0);
     }
   }
@@ -122,7 +135,7 @@ export function buildTaperedBarkBranch(
   const topCenter = positions.length / 3;
   const topP = path[rings - 1];
   positions.push(topP.x, topP.y + 0.04, topP.z);
-  uvs.push(0.5, 2.2);
+  uvs.push(uTiles * 0.5, totalLen / tileMeters);
   colors.push(0.95, 0.95, 0.95, 1.0);
   const topRingStart = (rings - 1) * stride;
   for (let c = 0; c < tessellation; c++) {
@@ -172,12 +185,33 @@ export function createBroadleafTrunkPrototype(
     const rise = 1.35 + rand() * 0.6;
     const dx = Math.cos(ang);
     const dz = Math.sin(ang);
+    const midPt = new Vector3(
+      forkOrigin.x + dx * reach * 0.48,
+      forkOrigin.y + rise * 0.45,
+      forkOrigin.z + dz * reach * 0.48,
+    );
+    const endPt = new Vector3(
+      forkOrigin.x + dx * reach,
+      forkOrigin.y + rise,
+      forkOrigin.z + dz * reach,
+    );
     const bPath = [
       new Vector3(forkOrigin.x, forkOrigin.y - 0.15, forkOrigin.z),
-      new Vector3(forkOrigin.x + dx * reach * 0.48, forkOrigin.y + rise * 0.45, forkOrigin.z + dz * reach * 0.48),
-      new Vector3(forkOrigin.x + dx * reach, forkOrigin.y + rise, forkOrigin.z + dz * reach),
+      midPt,
+      endPt,
     ];
     parts.push(buildTaperedBarkBranch(`${name}_br_${b}`, bPath, [0.15, 0.1, 0.05], Math.max(5, tess - 2), scene));
+
+    if (!lowDetail) {
+      const subAng = ang + (b % 2 === 0 ? 0.72 : -0.72);
+      const sReach = 0.68 + rand() * 0.28;
+      const subPath = [
+        midPt,
+        new Vector3(midPt.x + Math.cos(subAng) * sReach * 0.5, midPt.y + 0.36, midPt.z + Math.sin(subAng) * sReach * 0.5),
+        new Vector3(midPt.x + Math.cos(subAng) * sReach, midPt.y + 0.72, midPt.z + Math.sin(subAng) * sReach),
+      ];
+      parts.push(buildTaperedBarkBranch(`${name}_sbr_${b}`, subPath, [0.075, 0.05, 0.025], 5, scene));
+    }
   }
 
   const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
@@ -213,7 +247,44 @@ export function createConiferTrunkPrototype(
   return mesh;
 }
 
-function appendFoliageCard(
+export interface AtlasSubRect {
+  u0: number;
+  u1: number;
+  v0: number;
+  v1: number;
+}
+
+/**
+ * Exact UV bounds for the 6 upright serrated deciduous leaves in LeafSet001 (2048x2048).
+ * Petiole/stem base sits at v0; serrated leaf tip points to v1.
+ */
+export const LEAFSET001_LEAF_UVS: ReadonlyArray<AtlasSubRect> = [
+  { u0: 0.062, u1: 0.243, v0: 0.540, v1: 0.967 }, // 0: broad serrated beech/oak leaf (top-left)
+  { u0: 0.382, u1: 0.524, v0: 0.626, v1: 0.864 }, // 1: compact medium serrated leaf (top-mid)
+  { u0: 0.687, u1: 0.856, v0: 0.538, v1: 0.907 }, // 2: asymmetric serrated leaf (top-right)
+  { u0: 0.072, u1: 0.239, v0: 0.073, v1: 0.442 }, // 3: curved petiole leaf (bottom-left)
+  { u0: 0.400, u1: 0.579, v0: 0.048, v1: 0.450 }, // 4: large symmetric serrated leaf (bottom-mid)
+  { u0: 0.728, u1: 0.885, v0: 0.060, v1: 0.434 }, // 5: crisp lance-ovate serrated leaf (bottom-right)
+];
+
+/**
+ * Exact UV bounds for the 10 horizontal pine-needle fascicle clusters in PineNeedles001 (2048x2048).
+ * Sheath/stem base sits at LEFT (u0); fanned needle tips point RIGHT (u1).
+ */
+export const PINENEEDLES001_CLUSTER_UVS: ReadonlyArray<AtlasSubRect> = [
+  { u0: 0.043, u1: 0.438, v0: 0.853, v1: 0.955 }, // 0: gracefully arched upper-left fascicle
+  { u0: 0.510, u1: 0.938, v0: 0.845, v1: 0.918 }, // 1: straight fanning upper-right fascicle
+  { u0: 0.023, u1: 0.549, v0: 0.590, v1: 0.760 }, // 2: sweeping drooping pine fascicle
+  { u0: 0.590, u1: 0.918, v0: 0.691, v1: 0.779 }, // 3: compact forked fascicle
+  { u0: 0.031, u1: 0.483, v0: 0.262, v1: 0.500 }, // 4: wide fanned 4-needle cluster
+  { u0: 0.582, u1: 0.963, v0: 0.570, v1: 0.645 }, // 5: long drooping spray fascicle
+  { u0: 0.549, u1: 0.977, v0: 0.314, v1: 0.356 }, // 6: tight upright needle bundle
+  { u0: 0.566, u1: 0.979, v0: 0.371, v1: 0.484 }, // 7: flared needle spray
+  { u0: 0.023, u1: 0.494, v0: 0.097, v1: 0.178 }, // 8: gently curved lower-left bundle
+  { u0: 0.562, u1: 0.951, v0: 0.097, v1: 0.199 }, // 9: splayed lower-right needle fascicle
+];
+
+function appendAtlasFoliageCard(
   positions: number[],
   normals: number[],
   uvs: number[],
@@ -229,10 +300,16 @@ function appendFoliageCard(
   foldV: number,
   aoInner: number,
   aoOuter: number,
+  uvRect: AtlasSubRect,
+  orientation: 'vertical' | 'horizontal',
+  flipSide: boolean,
+  segs = 2,
 ): void {
-  const segs = 2;
   const vertBase = positions.length / 3;
   const halfW = width * 0.5;
+
+  const uMid = (uvRect.u0 + uvRect.u1) * 0.5;
+  const vMid = (uvRect.v0 + uvRect.v1) * 0.5;
 
   for (let s = 0; s <= segs; s++) {
     const t = s / segs;
@@ -243,11 +320,7 @@ function appendFoliageCard(
     const cz = origin.z + dir.z * along + up.z * -drop;
 
     const shade = aoInner + (aoOuter - aoInner) * t;
-    const r = shade * 0.96;
-    const g = shade * 1.03;
-    const b = shade * 0.92;
 
-    // Left, Center-spine (slightly raised for 3D V-fold), Right
     positions.push(
       cx - right.x * halfW,
       cy - right.y * halfW,
@@ -270,8 +343,23 @@ function appendFoliageCard(
       up.x * 0.86 + right.x * 0.35, up.y * 0.86 + right.y * 0.35, up.z * 0.86 + right.z * 0.35,
     );
 
-    uvs.push(0, t, 0.5, t, 1, t);
-    colors.push(r, g, b, 1, r * 1.03, g * 1.03, b * 1.02, 1, r, g, b, 1);
+    if (orientation === 'vertical') {
+      const vAlong = uvRect.v0 + t * (uvRect.v1 - uvRect.v0);
+      const uL = flipSide ? uvRect.u1 : uvRect.u0;
+      const uR = flipSide ? uvRect.u0 : uvRect.u1;
+      uvs.push(uL, vAlong, uMid, vAlong, uR, vAlong);
+    } else {
+      const uAlong = uvRect.u0 + t * (uvRect.u1 - uvRect.u0);
+      const vL = flipSide ? uvRect.v1 : uvRect.v0;
+      const vR = flipSide ? uvRect.v0 : uvRect.v1;
+      uvs.push(uAlong, vL, uAlong, vMid, uAlong, vR);
+    }
+
+    colors.push(
+      shade, shade, shade, 1,
+      shade * 1.04, shade * 1.04, shade * 1.02, 1,
+      shade, shade, shade, 1,
+    );
   }
 
   for (let s = 0; s < segs; s++) {
@@ -302,57 +390,108 @@ export function createConiferVolumetricWhorlPrototype(
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
+  const cardSegs = subdiv >= 2 ? 2 : 1;
+
+  // Compact multi-needle fascicle clusters in PineNeedles001 avoid excessive blank card whitespace
+  const needlePool = [0, 1, 3, 5, 6, 7, 8, 9];
+  const nodeFracs = subdiv >= 2 ? [0.06, 0.24, 0.43, 0.62] : [0.08, 0.30, 0.54];
 
   for (let a = 0; a < armCount; a++) {
-    const ang = (a / armCount) * Math.PI * 2 + (rand() - 0.5) * 0.32;
-    const armReach = radius * (0.9 + rand() * 0.24);
-    const armWidth = radius * (0.62 + rand() * 0.16);
-    const lift = thickness * (0.14 + (rand() - 0.5) * 0.26);
+    const armAng = (a / armCount) * Math.PI * 2 + (rand() - 0.5) * 0.26;
+    const armReach = radius * (0.90 + rand() * 0.20);
+    const baseLift = thickness * (0.14 + (rand() - 0.5) * 0.22);
+    const armDir = new Vector3(
+      Math.cos(armAng),
+      baseLift / Math.max(armReach, 0.5),
+      Math.sin(armAng),
+    ).normalize();
+    const flatRight = new Vector3(-Math.sin(armAng), 0, Math.cos(armAng)).normalize();
+    const armUp = Vector3.Cross(flatRight, armDir).normalize();
 
-    const dir = new Vector3(Math.cos(ang), lift / Math.max(armReach, 0.5), Math.sin(ang)).normalize();
-    const flatRight = new Vector3(-Math.sin(ang), 0, Math.cos(ang)).normalize();
-    const baseUp = Vector3.Cross(flatRight, dir).normalize();
-
-    const rollA = (rand() - 0.5) * 0.45;
-    const rightA = flatRight.scale(Math.cos(rollA)).add(baseUp.scale(Math.sin(rollA))).normalize();
-    const upA = Vector3.Cross(rightA, dir).normalize();
-    const origin = new Vector3(dir.x * radius * 0.06, (rand() - 0.5) * thickness * 0.22, dir.z * radius * 0.06);
-
-    // Primary arched horizontal pine bough card
-    appendFoliageCard(
-      positions, normals, uvs, colors, indices,
-      origin, dir, rightA, upA,
-      armReach, armWidth, droop, radius * 0.06,
-      0.56, 1.0,
-    );
-
-    // Secondary crossed vertical-tilted spray card for 3D silhouette fullness
-    if (subdiv >= 1) {
-      const rollB = rollA + (a % 2 === 0 ? 1.12 : -1.12);
-      const rightB = flatRight.scale(Math.cos(rollB)).add(baseUp.scale(Math.sin(rollB))).normalize();
-      const upB = Vector3.Cross(rightB, dir).normalize();
-      appendFoliageCard(
-        positions, normals, uvs, colors, indices,
-        origin, dir, rightB, upB,
-        armReach * 0.9, armWidth * 0.84, droop * 0.75, radius * 0.04,
-        0.52, 0.96,
+    // Dense 3D herringbone & bottle-brush pine needle fascicle sprays along each conifer bough arm
+    for (let n = 0; n < nodeFracs.length; n++) {
+      const f = nodeFracs[n];
+      const dist = f * armReach;
+      const arcDrop = Math.pow(f, 1.55) * droop;
+      const nodeOrigin = new Vector3(
+        armDir.x * dist - armUp.x * arcDrop,
+        armDir.y * dist - armUp.y * arcDrop,
+        armDir.z * dist - armUp.z * arcDrop,
       );
+
+      const sprayAngles = n === nodeFracs.length - 1
+        ? [-0.72, -0.28, 0.0, 0.28, 0.72]
+        : [-0.88, -0.40, 0.0, 0.40, 0.88];
+      for (let s = 0; s < sprayAngles.length; s++) {
+        const yawOffset = sprayAngles[s] + (rand() - 0.5) * 0.16;
+        const sYaw = armAng + yawOffset;
+        const pitchTilt = (s === 2 ? 0.16 : s % 2 === 1 ? 0.09 : -0.04) + (rand() - 0.5) * 0.20;
+        const sDir = new Vector3(
+          Math.cos(sYaw) * Math.cos(pitchTilt),
+          armDir.y * 0.52 + Math.sin(pitchTilt),
+          Math.sin(sYaw) * Math.cos(pitchTilt),
+        ).normalize();
+        const sFlatR = new Vector3(-Math.sin(sYaw), 0, Math.cos(sYaw)).normalize();
+        const sBaseUp = Vector3.Cross(sFlatR, sDir).normalize();
+        const roll = (s % 2 === 0 ? -0.48 : 0.48) + (rand() - 0.5) * 0.42;
+        const sRight = sFlatR.scale(Math.cos(roll)).add(sBaseUp.scale(Math.sin(roll))).normalize();
+        const sUp = Vector3.Cross(sRight, sDir).normalize();
+
+        const rectIdx = needlePool[(a * 7 + n * 5 + s) % needlePool.length];
+        const uvRect = PINENEEDLES001_CLUSTER_UVS[rectIdx];
+        const uvW = uvRect.u1 - uvRect.u0;
+        const uvH = uvRect.v1 - uvRect.v0;
+
+        const sprayLen = radius * (0.46 + (1 - f) * 0.14 + rand() * 0.10);
+        const sprayWidth = sprayLen * Math.max(0.28, Math.min(0.48, (uvH / uvW) * 1.48));
+        const shadeIn = 0.44 + f * 0.24;
+        const shadeOut = 0.82 + f * 0.20;
+
+        appendAtlasFoliageCard(
+          positions, normals, uvs, colors, indices,
+          nodeOrigin, sDir, sRight, sUp,
+          sprayLen, sprayWidth, droop * 0.32, radius * 0.032,
+          shadeIn, shadeOut,
+          uvRect, 'horizontal', (a + s) % 2 === 0, cardSegs,
+        );
+
+        // Crossed orthogonal fascicle planes give true 3D thickness from both RC chase view and overhead angles
+        if (s === 1 || s === 2 || (subdiv >= 2 && s === 3)) {
+          const rollCross = roll + (s % 2 === 0 ? 1.18 : -1.18);
+          const rightC = sFlatR.scale(Math.cos(rollCross)).add(sBaseUp.scale(Math.sin(rollCross))).normalize();
+          const upC = Vector3.Cross(rightC, sDir).normalize();
+          appendAtlasFoliageCard(
+            positions, normals, uvs, colors, indices,
+            nodeOrigin, sDir, rightC, upC,
+            sprayLen * 0.94, sprayWidth * 0.94, droop * 0.24, radius * 0.024,
+            shadeIn * 0.92, shadeOut * 0.95,
+            PINENEEDLES001_CLUSTER_UVS[needlePool[(rectIdx + 3) % needlePool.length]],
+            'horizontal', (a + n + s) % 2 === 1, cardSegs,
+          );
+        }
+      }
     }
   }
 
-  // Inner dense needle crown cards hugging trunk (eliminates hollow core)
-  const coreCards = 4;
+  // Dense inner collar needle clusters around the trunk core so conifers never look hollow up close
+  const coreCards = 8;
   for (let c = 0; c < coreCards; c++) {
-    const ang = (c / coreCards) * Math.PI * 2 + 0.4;
-    const dir = new Vector3(Math.cos(ang) * 0.75, 0.65, Math.sin(ang) * 0.75).normalize();
-    const right = new Vector3(-Math.sin(ang), 0, Math.cos(ang)).normalize();
+    const ang = (c / coreCards) * Math.PI * 2 + 0.35;
+    const dir = new Vector3(Math.cos(ang) * 0.82, 0.56, Math.sin(ang) * 0.82).normalize();
+    const flatRight = new Vector3(-Math.sin(ang), 0, Math.cos(ang)).normalize();
+    const baseUp = Vector3.Cross(flatRight, dir).normalize();
+    const roll = c % 2 === 0 ? 0.68 : -0.68;
+    const right = flatRight.scale(Math.cos(roll)).add(baseUp.scale(Math.sin(roll))).normalize();
     const up = Vector3.Cross(right, dir).normalize();
-    appendFoliageCard(
+    const uvRect = PINENEEDLES001_CLUSTER_UVS[needlePool[c % needlePool.length]];
+
+    appendAtlasFoliageCard(
       positions, normals, uvs, colors, indices,
-      new Vector3(-dir.x * radius * 0.22, -thickness * 0.2, -dir.z * radius * 0.22),
+      new Vector3(-dir.x * radius * 0.14, -thickness * 0.16, -dir.z * radius * 0.14),
       dir, right, up,
-      radius * 0.72, radius * 0.62, droop * 0.35, 0.03,
-      0.46, 0.85,
+      radius * 0.58, radius * 0.30, droop * 0.26, 0.025,
+      0.40, 0.82,
+      uvRect, 'horizontal', c % 2 === 0, cardSegs,
     );
   }
 
@@ -381,43 +520,59 @@ export function createBroadleafVolumetricClusterPrototype(
   const uvs: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
+  const cardSegs = subdiv >= 2 ? 2 : 1;
 
-  const cardCount = subdiv >= 2 ? 18 : 13;
-  for (let c = 0; c < cardCount; c++) {
-    // Fibonacci sphere distribution for natural rounded oak/shrub cluster
-    const yNorm = 1 - (c / Math.max(1, cardCount - 1)) * 1.55; // biased toward upper/mid crown
-    const yClamped = Math.max(-0.55, Math.min(0.95, yNorm));
+  const rosetteCount = subdiv >= 2 ? 34 : 26;
+  const leavesPerRosette = subdiv >= 2 ? 5 : 4;
+
+  for (let c = 0; c < rosetteCount; c++) {
+    // Fibonacci sphere distribution for natural full rounded oak & shrub crown volume
+    const yNorm = 1 - (c / Math.max(1, rosetteCount - 1)) * 1.54;
+    const yClamped = Math.max(-0.56, Math.min(0.96, yNorm));
     const rHoriz = Math.sqrt(Math.max(0.05, 1 - yClamped * yClamped));
-    const theta = c * 2.399963 + rand() * 0.45;
-    const radDist = radius * (0.14 + rand() * 0.42);
+    const theta = c * 2.399963 + rand() * 0.36;
+    const radDist = radius * (0.20 + rand() * 0.44);
 
-    const cx = Math.cos(theta) * rHoriz * radDist;
-    const cy = yClamped * radius * 0.48 + (rand() - 0.5) * radius * 0.14;
-    const cz = Math.sin(theta) * rHoriz * radDist;
+    const twigX = Math.cos(theta) * rHoriz * radDist;
+    const twigY = yClamped * radius * 0.50 + (rand() - 0.5) * radius * 0.12;
+    const twigZ = Math.sin(theta) * rHoriz * radDist;
+    const twigOrigin = new Vector3(twigX, twigY, twigZ);
+    const upShade = Math.max(0.56, Math.min(1.06, 0.72 + yClamped * 0.34));
 
-    const cardYaw = theta + (rand() - 0.5) * 0.85;
-    const tilt = 0.28 + rand() * 0.82;
-    const dir = new Vector3(
-      Math.cos(cardYaw) * Math.cos(tilt),
-      Math.sin(tilt) * (yClamped >= 0 ? 0.55 : -0.35),
-      Math.sin(cardYaw) * Math.cos(tilt),
-    ).normalize();
-    const flatRight = new Vector3(-Math.sin(cardYaw), 0, Math.cos(cardYaw)).normalize();
-    const baseUp = Vector3.Cross(flatRight, dir).normalize();
-    const roll = (rand() - 0.5) * 1.35;
-    const right = flatRight.scale(Math.cos(roll)).add(baseUp.scale(Math.sin(roll))).normalize();
-    const up = Vector3.Cross(right, dir).normalize();
+    for (let l = 0; l < leavesPerRosette; l++) {
+      const leafYaw = theta + (l / leavesPerRosette) * Math.PI * 2 + (rand() - 0.5) * 0.48;
+      const pitch = 0.06 + (yClamped > 0.25 ? 0.34 : -0.14) + (rand() - 0.5) * 0.44;
+      const dir = new Vector3(
+        Math.cos(leafYaw) * Math.cos(pitch),
+        Math.sin(pitch),
+        Math.sin(leafYaw) * Math.cos(pitch),
+      ).normalize();
+      const flatRight = new Vector3(-Math.sin(leafYaw), 0, Math.cos(leafYaw)).normalize();
+      const baseUp = Vector3.Cross(flatRight, dir).normalize();
+      const roll = (rand() - 0.5) * 1.25;
+      const right = flatRight.scale(Math.cos(roll)).add(baseUp.scale(Math.sin(roll))).normalize();
+      const up = Vector3.Cross(right, dir).normalize();
 
-    const cardSpan = radius * (0.88 + rand() * 0.34);
-    const origin = new Vector3(cx - dir.x * cardSpan * 0.46, cy - dir.y * cardSpan * 0.46, cz - dir.z * cardSpan * 0.46);
-    const upShade = Math.max(0.5, Math.min(1.04, 0.72 + yClamped * 0.34));
+      const uvRect = LEAFSET001_LEAF_UVS[(c * 3 + l + Math.floor(rand() * 2)) % LEAFSET001_LEAF_UVS.length];
+      const uvW = uvRect.u1 - uvRect.u0;
+      const uvH = uvRect.v1 - uvRect.v0;
 
-    appendFoliageCard(
-      positions, normals, uvs, colors, indices,
-      origin, dir, right, up,
-      cardSpan, cardSpan * 0.96, cardSpan * 0.14, cardSpan * 0.08,
-      upShade * 0.88, upShade,
-    );
+      const leafLen = radius * (0.48 + rand() * 0.22);
+      const leafWidth = leafLen * Math.max(0.56, (uvW / Math.max(0.1, uvH)) * 1.38);
+      const origin = new Vector3(
+        twigOrigin.x - dir.x * leafLen * 0.14,
+        twigOrigin.y - dir.y * leafLen * 0.14,
+        twigOrigin.z - dir.z * leafLen * 0.14,
+      );
+
+      appendAtlasFoliageCard(
+        positions, normals, uvs, colors, indices,
+        origin, dir, right, up,
+        leafLen, leafWidth, leafLen * 0.18, leafLen * 0.08,
+        upShade * 0.74, upShade,
+        uvRect, 'vertical', (c + l) % 2 === 0, cardSegs,
+      );
+    }
   }
 
   const mesh = new Mesh(name, scene);
@@ -675,6 +830,156 @@ export function createGrassClusterGeometry(
   vd.positions = positions;
   vd.normals = normals;
   vd.uvs = uvs;
+  vd.colors = colors;
+  vd.indices = indices;
+  vd.applyToMesh(mesh);
+  return mesh;
+}
+
+export interface FoliageBladeUVRect {
+  u0: number;
+  u1: number;
+  v0: number;
+  v1: number;
+}
+
+/**
+ * Exact pixel-calibrated UV subregions for the 9 individual grass/foliage blades in Foliage001 (2048x2048).
+ */
+export const FOLIAGE001_BLADE_UVS: ReadonlyArray<FoliageBladeUVRect> = [
+  { u0: 0.034, u1: 0.094, v0: 0.039, v1: 0.910 }, // 0: tall gently-curved narrow blade
+  { u0: 0.147, u1: 0.185, v0: 0.091, v1: 0.945 }, // 1: tall straight pointed blade
+  { u0: 0.202, u1: 0.294, v0: 0.092, v1: 0.932 }, // 2: angled arching reed blade
+  { u0: 0.337, u1: 0.379, v0: 0.096, v1: 0.908 }, // 3: upright slender blade
+  { u0: 0.411, u1: 0.492, v0: 0.093, v1: 0.903 }, // 4: leaning notched blade
+  { u0: 0.537, u1: 0.577, v0: 0.087, v1: 0.889 }, // 5: clipped-tip upright stalk
+  { u0: 0.629, u1: 0.702, v0: 0.012, v1: 0.860 }, // 6: sweeping arched blade
+  { u0: 0.727, u1: 0.783, v0: 0.090, v1: 0.892 }, // 7: slender upright blade
+  { u0: 0.813, u1: 0.958, v0: 0.091, v1: 0.879 }, // 8: curled S-curve wild sedge blade
+];
+
+/**
+ * Builds a volumetric radial tuft of arched multi-segment blade cards mapped onto Foliage001 atlas UVs,
+ * with normalized [0..1] blade height stored in UV2.y for accurate vertex wind & car-push bending.
+ */
+export function createFoliage001TuftGeometry(
+  name: string,
+  scene: Scene,
+  variety: 0 | 1 | 2,
+  segments = 3,
+): Mesh {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const uvs2: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const isTall = variety === 1;
+  const isSedge = variety === 2;
+  const cardCount = isTall ? 20 : isSedge ? 16 : 22;
+  const rand = createSeededRandom(variety === 1 ? 4301 : variety === 2 ? 6403 : 2107);
+
+  // Assign curved/wide blades heavily to sedge (variety 2) and tall upright blades to rye (variety 1)
+  const bladePool = isSedge
+    ? [0, 2, 4, 6, 8, 2, 6, 8]
+    : isTall
+      ? [0, 1, 2, 3, 5, 7, 1, 4]
+      : [0, 1, 3, 5, 6, 7, 2, 4];
+
+  let vertOffset = 0;
+
+  for (let b = 0; b < cardCount; b++) {
+    const ring = b < cardCount * 0.35 ? 0 : 1;
+    const az = (b / cardCount) * Math.PI * 2 + (rand() - 0.5) * 0.48;
+    const baseRad = ring === 0 ? 0.02 + rand() * 0.08 : 0.10 + rand() * 0.18;
+    const bx = Math.cos(az) * baseRad;
+    const bz = Math.sin(az) * baseRad;
+
+    const bladeIdx = bladePool[(b + Math.floor(rand() * bladePool.length)) % bladePool.length];
+    const uvRect = FOLIAGE001_BLADE_UVS[bladeIdx];
+    const uvW = uvRect.u1 - uvRect.u0;
+    const uvH = uvRect.v1 - uvRect.v0;
+
+    const heightMult = ring === 0 ? 1.12 : 0.88;
+    const bladeH = (isTall
+      ? 0.58 + rand() * 0.28
+      : isSedge
+        ? 0.44 + rand() * 0.22
+        : 0.40 + rand() * 0.20) * heightMult;
+
+    // Preserve blade silhouette while ensuring card width stays above sub-pixel threshold at mid-distance
+    const aspectW = bladeH * (uvW / Math.max(0.1, uvH));
+    const cardWidth = bladeIdx === 8
+      ? Math.max(bladeH * 0.16, aspectW * 1.35)
+      : Math.max(bladeH * 0.095, aspectW * 2.15);
+    const lean = (ring === 0 ? 0.08 + rand() * 0.10 : 0.18 + rand() * 0.14) * (isTall ? 0.95 : 1.15);
+
+    // Randomize card azimuth twist slightly around outward direction so blades face diverse angles
+    const faceAng = az + (rand() - 0.5) * 1.15;
+    const dirX = Math.cos(az);
+    const dirZ = Math.sin(az);
+    const sideX = -Math.sin(faceAng);
+    const sideZ = Math.cos(faceAng);
+    const normX = Math.cos(faceAng);
+    const normZ = Math.sin(faceAng);
+
+    const flipU = rand() < 0.5;
+    const uLeft = flipU ? uvRect.u1 : uvRect.u0;
+    const uRight = flipU ? uvRect.u0 : uvRect.u1;
+    const tone = 0.92 + rand() * 0.16;
+
+    for (let s = 0; s <= segments; s++) {
+      const t = s / segments;
+      const curve = Math.pow(t, 1.8) * lean;
+      const cy = t * bladeH - curve * 0.16;
+      const cx = bx + dirX * curve;
+      const cz = bz + dirZ * curve;
+      const halfW = cardWidth * 0.5;
+
+      positions.push(
+        cx - sideX * halfW,
+        cy,
+        cz - sideZ * halfW,
+        cx + sideX * halfW,
+        cy,
+        cz + sideZ * halfW,
+      );
+
+      const ny = 0.38 + t * 0.25;
+      const nLen = Math.hypot(normX, ny, normZ) || 1;
+      normals.push(
+        normX / nLen, ny / nLen, normZ / nLen,
+        normX / nLen, ny / nLen, normZ / nLen,
+      );
+
+      const vCoord = uvRect.v0 + t * uvH;
+      uvs.push(uLeft, vCoord, uRight, vCoord);
+      uvs2.push(0, t, 1, t);
+
+      const shade = (0.86 + t * 0.18) * tone;
+      colors.push(
+        shade, shade, shade, 1,
+        shade, shade, shade, 1,
+      );
+    }
+
+    for (let s = 0; s < segments; s++) {
+      const i0 = vertOffset + s * 2;
+      const i1 = i0 + 1;
+      const j0 = i0 + 2;
+      const j1 = i0 + 3;
+      indices.push(i0, i1, j1, i0, j1, j0);
+    }
+    vertOffset += (segments + 1) * 2;
+  }
+
+  const mesh = new Mesh(name, scene);
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.uvs2 = uvs2;
   vd.colors = colors;
   vd.indices = indices;
   vd.applyToMesh(mesh);

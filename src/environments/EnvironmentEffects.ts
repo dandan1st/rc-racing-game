@@ -21,6 +21,7 @@ import {
 import { GrassSystem } from './GrassSystem';
 import { WaterSystem, PuddleSplashEvent } from './WaterSystem';
 import type { WindUniformState } from './VegetationWindPlugin';
+import { CASCADE_WATERFALL } from './CascadeHydrology';
 
 export class EnvironmentEffects {
   public readonly windSystem: WindSystem;
@@ -33,12 +34,15 @@ export class EnvironmentEffects {
   private readonly pollenPS: IParticleSystem;
   private readonly leavesPS: IParticleSystem;
   private readonly streamMistPS: IParticleSystem;
+  private readonly waterfallMidMistPS: IParticleSystem | null = null;
   private readonly insectsPS: IParticleSystem;
   private readonly rainPS: IParticleSystem | null = null;
   private readonly emitterCenter: Vector3;
   private readonly streamMistCenter: Vector3;
+  private readonly waterfallMidMistCenter: Vector3 | null = null;
   private readonly flagMeshes: Mesh[];
   private readonly isForest: boolean;
+  private readonly isCascade: boolean;
   private readonly qualityScale: number;
   private weatherPreset: WeatherPresetId = 'clear';
 
@@ -60,7 +64,10 @@ export class EnvironmentEffects {
     this.flagMeshes = flagMeshes;
     this.sharedWind = sharedWind;
     this.isForest = preset === 'forest';
+    this.isCascade = track.definition.environmentId === 'cascade';
     this.weatherPreset = weatherPreset;
+
+    const hasWildWater = this.isForest || this.isCascade;
 
     this.windSystem = new WindSystem();
     this.sky = new ProceduralSky(
@@ -80,16 +87,18 @@ export class EnvironmentEffects {
       preset,
       assets,
     );
-    this.water = new WaterSystem(track, scene, sunDirectionToSky, isSoftwareGl, this.isForest, {
+    this.water = new WaterSystem(track, scene, sunDirectionToSky, isSoftwareGl, hasWildWater, {
       quality,
       bumpTexture: assets.waterNormalTex,
-      reflectorMeshes: this.isForest
+      reflectorMeshes: hasWildWater
         ? [this.sky.skyDome, this.sky.cloudDome, ...(initialReflectors ?? [])]
         : undefined,
     });
 
     this.emitterCenter = new Vector3(0, 1.5, 0);
-    this.streamMistCenter = new Vector3(140, 0.48, 125);
+    this.streamMistCenter = this.isCascade
+      ? new Vector3(CASCADE_WATERFALL.crestX, 1.4, CASCADE_WATERFALL.poolZ + 4.5)
+      : new Vector3(140, 0.48, 125);
     this.qualityScale = assets.effectsLibrary.getQualityScale(quality);
 
     // Acquire centralized atmospheric particle systems from EffectsLibrary
@@ -111,12 +120,45 @@ export class EnvironmentEffects {
     }).system;
 
     this.streamMistPS = assets.effectsLibrary.createParticleSystem({
-      instanceName: `env_mist_${preset}`,
+      instanceName: `env_mist_${this.isCascade ? 'cascade' : preset}`,
       preset: 'streamMist',
       quality,
       allowGpu: true,
       emitter: this.streamMistCenter,
     }).system;
+
+    if (this.isCascade) {
+      const mistPs = this.streamMistPS as unknown as {
+        minEmitBox?: Vector3;
+        maxEmitBox?: Vector3;
+      };
+      mistPs.minEmitBox = new Vector3(-7.5, -0.2, -5.5);
+      mistPs.maxEmitBox = new Vector3(7.5, 1.8, 5.5);
+      this.streamMistPS.minSize = 1.1;
+      this.streamMistPS.maxSize = 2.6;
+      if (!isSoftwareGl) {
+        this.waterfallMidMistCenter = new Vector3(
+          CASCADE_WATERFALL.crestX,
+          CASCADE_WATERFALL.midLedgeY + 0.6,
+          CASCADE_WATERFALL.crestZ - 3.6,
+        );
+        this.waterfallMidMistPS = assets.effectsLibrary.createParticleSystem({
+          instanceName: 'env_mist_cascade_ledge',
+          preset: 'streamMist',
+          quality,
+          allowGpu: true,
+          emitter: this.waterfallMidMistCenter,
+        }).system;
+        const ledgePs = this.waterfallMidMistPS as unknown as {
+          minEmitBox?: Vector3;
+          maxEmitBox?: Vector3;
+        };
+        ledgePs.minEmitBox = new Vector3(-5.8, -0.3, -1.8);
+        ledgePs.maxEmitBox = new Vector3(5.8, 1.0, 1.8);
+        this.waterfallMidMistPS.minSize = 0.85;
+        this.waterfallMidMistPS.maxSize = 1.9;
+      }
+    }
 
     this.insectsPS = assets.effectsLibrary.createParticleSystem({
       instanceName: `env_insects_${preset}`,
@@ -142,14 +184,20 @@ export class EnvironmentEffects {
   public setWeatherPreset(preset: WeatherPresetId): void {
     this.weatherPreset = preset;
     const mods = getWeatherPresetModifiers(preset);
+    const hasWildWater = this.isForest || this.isCascade;
     this.pollenPS.emitRate = Math.round(22 * this.qualityScale * mods.pollenScale);
     this.leavesPS.emitRate = Math.round(
-      (this.isForest ? 14 : 5) * this.qualityScale * mods.leavesScale,
+      (hasWildWater ? 14 : 5) * this.qualityScale * mods.leavesScale,
     );
-    this.streamMistPS.emitRate = this.isForest
-      ? Math.round(8 * this.qualityScale * mods.mistScale)
+    this.streamMistPS.emitRate = hasWildWater
+      ? Math.round((this.isCascade ? 20 : 8) * this.qualityScale * mods.mistScale)
       : 0;
-    this.insectsPS.emitRate = this.isForest && preset !== 'lightRain'
+    if (this.waterfallMidMistPS) {
+      this.waterfallMidMistPS.emitRate = this.isCascade
+        ? Math.round(12 * this.qualityScale * mods.mistScale)
+        : 0;
+    }
+    this.insectsPS.emitRate = hasWildWater && preset !== 'lightRain'
       ? Math.round(9 * this.qualityScale)
       : 0;
     if (this.rainPS) {
@@ -187,7 +235,10 @@ export class EnvironmentEffects {
 
     this.pollenPS.gravity.set(wind.velX * 0.7, -0.04, wind.velZ * 0.7);
     this.leavesPS.gravity.set(wind.velX * 1.9, -1.45, wind.velZ * 1.9);
-    this.streamMistPS.gravity.set(wind.velX * 0.45, 0.14, wind.velZ * 0.45);
+    this.streamMistPS.gravity.set(wind.velX * 0.45, this.isCascade ? 0.34 : 0.14, wind.velZ * 0.45);
+    if (this.waterfallMidMistPS) {
+      this.waterfallMidMistPS.gravity.set(wind.velX * 0.45, 0.25, wind.velZ * 0.45);
+    }
     if (this.rainPS) {
       this.rainPS.gravity.set(wind.velX * 2.2 - 1.2, -22.0, wind.velZ * 2.2 - 0.6);
     }
@@ -210,6 +261,9 @@ export class EnvironmentEffects {
     this.assets.effectsLibrary.disposeSystem(this.pollenPS);
     this.assets.effectsLibrary.disposeSystem(this.leavesPS);
     this.assets.effectsLibrary.disposeSystem(this.streamMistPS);
+    if (this.waterfallMidMistPS) {
+      this.assets.effectsLibrary.disposeSystem(this.waterfallMidMistPS);
+    }
     this.assets.effectsLibrary.disposeSystem(this.insectsPS);
     if (this.rainPS) {
       this.assets.effectsLibrary.disposeSystem(this.rainPS);

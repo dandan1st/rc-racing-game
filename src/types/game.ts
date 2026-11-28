@@ -97,17 +97,20 @@ export interface TrackSample {
   hasWalls: boolean;
 }
 
+export type PlayableEnvironmentId = 'forest' | 'city' | 'school' | 'cascade';
+
 export interface PuddleZone {
   distance: number;
   lateralOffset: number;
   radius: number;
+  isStreamFord?: boolean;
 }
 
 export interface TrackDefinition {
   id: string;
   name: string;
   subtitle: string;
-  environmentId: 'forest' | 'desert' | 'city' | 'school';
+  environmentId: 'forest' | 'desert' | 'city' | 'school' | 'cascade';
   laps: number;
   defaultWidth: number;
   controlPoints: TrackControlPoint[];
