@@ -4,6 +4,7 @@ import {
   Mesh,
   MeshBuilder,
   Scene,
+  ShaderLanguage,
   ShaderMaterial,
   Vector2,
   Vector3,
@@ -64,6 +65,266 @@ export const ATMOSPHERE_PRESETS: Record<SkyAtmospherePreset, AtmospherePalette> 
     cloudShadowStrength: 0.44,
   },
 };
+
+const SKY_VERTEX_WGSL = /* wgsl */ `
+attribute position : vec3f;
+uniform worldViewProjection : mat4x4f;
+varying vLocalDir : vec3f;
+
+@vertex
+fn main(input : VertexInputs) -> FragmentInputs {
+  vertexOutputs.vLocalDir = normalize(vertexInputs.position);
+  vertexOutputs.position = uniforms.worldViewProjection * vec4f(vertexInputs.position, 1.0);
+}
+`;
+
+const SKY_FRAGMENT_WGSL = /* wgsl */ `
+varying vLocalDir : vec3f;
+
+uniform uSunDir : vec3f;
+uniform uZenithColor : vec3f;
+uniform uMidSkyColor : vec3f;
+uniform uHorizonColor : vec3f;
+uniform uHazeColor : vec3f;
+uniform uGroundBounceColor : vec3f;
+uniform uSunTint : vec3f;
+uniform uTime : f32;
+
+fn hgPhase(cosTheta : f32, g : f32) -> f32 {
+  let g2 = g * g;
+  let denom = max(0.001, 1.0 + g2 - 2.0 * g * cosTheta);
+  return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
+}
+
+fn acesToneMap(x : vec3f) -> vec3f {
+  let a = x * (2.51 * x + vec3f(0.03));
+  let b = x * (2.43 * x + vec3f(0.59)) + vec3f(0.14);
+  return clamp(a / b, vec3f(0.0), vec3f(1.0));
+}
+
+@fragment
+fn main(input : FragmentInputs) -> FragmentOutputs {
+  let dir = normalize(fragmentInputs.vLocalDir);
+  let sunDir = normalize(uniforms.uSunDir);
+  let h = dir.y;
+  let sunDot = dot(dir, sunDir);
+  let cosSun = max(sunDot, 0.0001);
+
+  let upT = clamp(h, 0.0, 1.0);
+  let optical = 1.0 - exp(-pow(upT + 0.02, 0.65) * 3.2);
+  var skyCol = mix(uniforms.uHorizonColor, uniforms.uMidSkyColor, smoothstep(0.0, 0.34, optical));
+  skyCol = mix(skyCol, uniforms.uZenithColor, smoothstep(0.32, 0.96, optical));
+
+  let dirHoriz = normalize(vec3f(dir.x, 0.0, dir.z) + vec3f(0.0001));
+  let sunHoriz = normalize(vec3f(sunDir.x, 0.0, sunDir.z) + vec3f(0.0001));
+  let sunHorizFactor = pow(max(dot(dirHoriz, sunHoriz), 0.0001), 2.5);
+  let horizonBand = exp(-abs(h) * 8.5);
+  let warmHorizon = mix(uniforms.uHazeColor, uniforms.uSunTint * vec3f(1.04, 0.98, 0.9), 0.32 * sunHorizFactor);
+  skyCol = mix(skyCol, warmHorizon, horizonBand * 0.72);
+
+  if (h < 0.0) {
+    let belowT = smoothstep(0.0, 0.32, -h);
+    skyCol = mix(warmHorizon, uniforms.uGroundBounceColor, belowT);
+  }
+
+  let mieBroad = hgPhase(sunDot, 0.52) * 0.55;
+  let mieTight = hgPhase(sunDot, 0.87) * 0.42;
+  let solarCorona = pow(cosSun, 96.0) * 0.55;
+  let sunDisc = smoothstep(0.99905, 0.99958, sunDot);
+  let sunLimb = smoothstep(0.9985, 0.9993, sunDot) * 0.35;
+
+  let aboveHoriz = smoothstep(-0.04, 0.06, h);
+  var solarLight = uniforms.uSunTint * (mieBroad + mieTight + solarCorona) * aboveHoriz;
+  solarLight += (uniforms.uSunTint * 1.45 + vec3f(0.28, 0.24, 0.16)) * (sunDisc + sunLimb * 0.4) * aboveHoriz;
+
+  var col = skyCol + solarLight;
+  let hazeBand = exp(-abs(h) * 18.0);
+  col = mix(col, mix(uniforms.uHazeColor, uniforms.uSunTint * 0.98, sunHorizFactor * 0.18), hazeBand * 0.58);
+  col = acesToneMap(col * 1.02);
+  fragmentOutputs.color = vec4f(col, 1.0);
+}
+`;
+
+const CLOUD_VERTEX_WGSL = /* wgsl */ `
+attribute position : vec3f;
+uniform worldViewProjection : mat4x4f;
+varying vLocalDir : vec3f;
+
+@vertex
+fn main(input : VertexInputs) -> FragmentInputs {
+  vertexOutputs.vLocalDir = normalize(vertexInputs.position);
+  vertexOutputs.position = uniforms.worldViewProjection * vec4f(vertexInputs.position, 1.0);
+}
+`;
+
+function buildCloudFragmentWGSL(octaves: number, lightMarchSteps: number): string {
+  const billowOctaves = Math.min(octaves, 4);
+  return /* wgsl */ `
+varying vLocalDir : vec3f;
+
+uniform uSunDir : vec3f;
+uniform uCameraPos : vec3f;
+uniform uCloudOffset : vec2f;
+uniform uTime : f32;
+uniform uWindStrength : f32;
+uniform uCoverage : f32;
+uniform uHazeColor : vec3f;
+uniform uSunTint : vec3f;
+uniform uShadowTint : vec3f;
+uniform uGroundBounce : vec3f;
+
+fn hash21(pin : vec2f) -> f32 {
+  var p = fract(pin * vec2f(123.34, 456.21));
+  p += vec2f(dot(p, p + vec2f(45.32)));
+  return fract(p.x * p.y);
+}
+
+fn vnoise(p : vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (vec2f(3.0) - 2.0 * f);
+  let a = hash21(i);
+  let b = hash21(i + vec2f(1.0, 0.0));
+  let c = hash21(i + vec2f(0.0, 1.0));
+  let d = hash21(i + vec2f(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbmN(pin : vec2f) -> f32 {
+  var p = pin;
+  var v : f32 = 0.0;
+  var a : f32 = 0.54;
+  let rot = mat2x2f(0.80, -0.60, 0.60, 0.80);
+  for (var i : i32 = 0; i < ${octaves}; i = i + 1) {
+    v += a * vnoise(p);
+    p = rot * p * 2.08 + vec2f(17.1, 31.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+fn billowFbm(pin : vec2f) -> f32 {
+  var p = pin;
+  var v : f32 = 0.0;
+  var a : f32 = 0.52;
+  let rot = mat2x2f(0.80, -0.60, 0.60, 0.80);
+  for (var i : i32 = 0; i < ${billowOctaves}; i = i + 1) {
+    let n = vnoise(p);
+    let ridge = 1.0 - abs(n * 2.0 - 1.0);
+    v += a * (n * 0.55 + ridge * ridge * 0.45);
+    p = rot * p * 2.12 + vec2f(23.4, 11.9);
+    a *= 0.48;
+  }
+  return v;
+}
+
+fn hgPhase(cosTheta : f32, g : f32) -> f32 {
+  let g2 = g * g;
+  return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.001, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+}
+
+fn sampleCumulusDensity(p : vec2f, evo : f32) -> f32 {
+  let warpA = vec2f(
+    fbmN(p * 0.52 + vec2f(evo, -evo * 0.7)),
+    fbmN(p * 0.52 + vec2f(5.2 - evo * 0.5, 1.3 + evo))
+  );
+  let warpedP = p + (warpA - vec2f(0.5)) * 0.85;
+  let baseShape = smoothstep(0.28, 0.72, fbmN(warpedP));
+  let puffs = smoothstep(0.26, 0.74, billowFbm(warpedP * 1.85 + vec2f(evo * 1.4, evo * 0.8)));
+  let raw = baseShape * 0.66 + puffs * 0.34;
+  let thresh = 0.68 - uniforms.uCoverage * 0.54;
+  return smoothstep(thresh, thresh + 0.24, raw);
+}
+
+@fragment
+fn main(input : FragmentInputs) -> FragmentOutputs {
+  let dir = normalize(fragmentInputs.vLocalDir);
+  if (dir.y <= 0.005) {
+    discard;
+  }
+
+  let sunDir = normalize(uniforms.uSunDir);
+  let sunDot = dot(dir, sunDir);
+  let evo = uniforms.uTime * 0.008;
+
+  let curv = 0.185 * (1.0 - dir.y * 0.30);
+  let projDist = 1.0 / (dir.y + curv);
+  let worldParallax = uniforms.uCameraPos.xz * 0.0022;
+
+  let cirrusDrift = vec2f(
+    uniforms.uCloudOffset.x * 1.45 + uniforms.uCloudOffset.y * 0.18,
+    uniforms.uCloudOffset.y * 1.45 - uniforms.uCloudOffset.x * 0.18
+  );
+  let cirrusUV = (dir.xz * projDist * 1.45 + worldParallax * 0.45) + cirrusDrift;
+  let cWarp = vnoise(cirrusUV * 0.8 + vec2f(evo * 0.9, -evo * 0.6));
+  let stretchedCirrus = vec2f(
+    cirrusUV.x * 1.7 + cirrusUV.y * 0.45,
+    cirrusUV.y * 0.52 - cirrusUV.x * 0.2
+  ) + vec2f(cWarp * 0.55);
+  let cirrusRaw = smoothstep(0.28, 0.74, fbmN(stretchedCirrus));
+  let cirrusDetail = vnoise(stretchedCirrus * 3.4 - vec2f(evo * 1.5, 0.0));
+  let cirrusAlpha = smoothstep(0.42, 0.84, cirrusRaw * 0.75 + cirrusDetail * 0.25) * 0.42;
+  let cirrusCol = mix(vec3f(0.92, 0.95, 1.0), uniforms.uSunTint * 1.08, 0.45 + 0.35 * max(sunDot, 0.0));
+
+  let cumulusUV = dir.xz * projDist * 1.06 + worldParallax + uniforms.uCloudOffset;
+  let cumDensity = sampleCumulusDensity(cumulusUV, evo);
+
+  var sunOcclusion : f32 = 0.0;
+  let sunStepXZ = sunDir.xz / max(sunDir.y, 0.28);
+  ${
+    lightMarchSteps > 1
+      ? `
+  for (var s : i32 = 1; s <= ${lightMarchSteps}; s = s + 1) {
+    let stepFrac = f32(s) / f32(${lightMarchSteps});
+    let sPos = cumulusUV + sunStepXZ * (0.065 * stepFrac + 0.035);
+    sunOcclusion += sampleCumulusDensity(sPos, evo) * (1.15 - stepFrac * 0.35);
+  }
+  sunOcclusion /= f32(${lightMarchSteps});
+  `
+      : `
+  sunOcclusion = sampleCumulusDensity(cumulusUV + sunStepXZ * 0.085, evo);
+  `
+  }
+
+  let beer = exp(-sunOcclusion * 1.45);
+  let powder = 1.0 - exp(-cumDensity * 2.5);
+  let topBias = smoothstep(0.03, 0.55, dir.y);
+  let litFactor = clamp(mix(0.32, 1.0, beer) * (0.76 + 0.24 * powder) + (1.0 - cumDensity) * 0.18 * topBias, 0.28, 1.0);
+
+  let deepBase = mix(
+    uniforms.uShadowTint * 0.96 + vec3f(0.16, 0.19, 0.25),
+    uniforms.uGroundBounce * 0.45 + vec3f(0.36, 0.40, 0.46),
+    0.16
+  );
+  var cloudBody = mix(deepBase, vec3f(0.98, 0.99, 1.0), smoothstep(0.24, 0.76, litFactor));
+  cloudBody = mix(cloudBody, uniforms.uSunTint * 1.10, smoothstep(0.66, 1.0, litFactor) * 0.58);
+
+  let silverLining = hgPhase(sunDot, 0.68) * (1.0 - cumDensity * 0.52) * 0.58;
+  cloudBody += uniforms.uSunTint * silverLining;
+
+  let cumAlpha = clamp(cumDensity * 0.97, 0.0, 0.96);
+  var totalAlpha = clamp(cumAlpha + cirrusAlpha * (1.0 - cumAlpha * 0.85), 0.0, 0.97);
+  let horizonFade = smoothstep(0.008, 0.085, dir.y);
+  totalAlpha *= horizonFade;
+  if (totalAlpha < 0.01) {
+    discard;
+  }
+
+  var combinedCol = mix(cirrusCol, cloudBody, clamp(cumAlpha / max(totalAlpha, 0.001), 0.0, 1.0));
+  let hazeMix = smoothstep(0.012, 0.16, dir.y);
+  let horizonTint = mix(uniforms.uHazeColor, uniforms.uSunTint * 0.98, pow(max(sunDot, 0.0001), 4.0) * 0.24);
+  combinedCol = mix(horizonTint, combinedCol, hazeMix);
+  combinedCol = clamp(
+    (combinedCol * (2.51 * combinedCol + vec3f(0.03))) /
+      (combinedCol * (2.43 * combinedCol + vec3f(0.59)) + vec3f(0.14)),
+    vec3f(0.0),
+    vec3f(1.0)
+  );
+
+  fragmentOutputs.color = vec4f(combinedCol, totalAlpha);
+}
+`;
+}
 
 const SKY_VERTEX = /* glsl */ `
 precision highp float;
@@ -359,6 +620,8 @@ export class ProceduralSky {
     const palette = ATMOSPHERE_PRESETS[preset];
     this.sunDirToSky = sunDirectionToSky.clone().normalize();
 
+    const useWgsl = scene.getEngine().isWebGPU;
+    const shaderLang = useWgsl ? ShaderLanguage.WGSL : ShaderLanguage.GLSL;
     const effectiveQuality: GraphicsQuality = isSoftwareGl ? 'low' : quality;
     const segments = effectiveQuality === 'low' ? 18 : effectiveQuality === 'medium' ? 26 : 36;
     const octaves =
@@ -391,7 +654,10 @@ export class ProceduralSky {
     this.skyMat = new ShaderMaterial(
       'proceduralSkyShader',
       scene,
-      { vertexSource: SKY_VERTEX, fragmentSource: SKY_FRAGMENT },
+      {
+        vertexSource: useWgsl ? SKY_VERTEX_WGSL : SKY_VERTEX,
+        fragmentSource: useWgsl ? SKY_FRAGMENT_WGSL : SKY_FRAGMENT,
+      },
       {
         attributes: ['position'],
         uniforms: [
@@ -405,6 +671,7 @@ export class ProceduralSky {
           'uSunTint',
           'uTime',
         ],
+        shaderLanguage: shaderLang,
       },
     );
     this.skyMat.backFaceCulling = false;
@@ -432,8 +699,10 @@ export class ProceduralSky {
       'proceduralCloudShader',
       scene,
       {
-        vertexSource: CLOUD_VERTEX,
-        fragmentSource: buildCloudFragment(octaves, lightMarchSteps),
+        vertexSource: useWgsl ? CLOUD_VERTEX_WGSL : CLOUD_VERTEX,
+        fragmentSource: useWgsl
+          ? buildCloudFragmentWGSL(octaves, lightMarchSteps)
+          : buildCloudFragment(octaves, lightMarchSteps),
       },
       {
         attributes: ['position'],
@@ -451,6 +720,7 @@ export class ProceduralSky {
           'uGroundBounce',
         ],
         needAlphaBlending: true,
+        shaderLanguage: shaderLang,
       },
     );
     this.cloudMat.backFaceCulling = false;

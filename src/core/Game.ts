@@ -1,13 +1,33 @@
-import { AbstractMesh, Engine, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
+import {
+  AbstractEngine,
+  AbstractMesh,
+  Scene,
+  ShadowGenerator,
+  Vector3,
+  WebGPUEngine,
+} from '@babylonjs/core';
 import '@babylonjs/loaders/glTF';
 import { AssetManager } from './AssetManager';
+import {
+  computeStageProgress,
+  createExclusiveWebGPUEngine,
+  type LoadingProgress,
+} from './WebGPURuntime';
+import {
+  registerSceneComputeField,
+  WebGPUComputeField,
+} from './WebGPUComputeField';
 import { FOREST_RUSH_TRACK } from '../levels/forestRush';
 import { METRO_MINI_PRIX_TRACK } from '../levels/cityStreet';
 import { SCHOOL_YARD_TRACK } from '../levels/schoolYard';
 import { CASCADE_CREEK_TRACK } from '../levels/cascadeCreek';
 import { createTrackFromDefinition, GeneratedTrack } from '../tracks/TrackGenerator';
 import { PAINT_OPTIONS, VEHICLE_SPECS } from '../tracks/TrackConfig';
-import { ActiveEnvironment, EnvironmentManager } from '../environments/EnvironmentManager';
+import {
+  ActiveEnvironment,
+  EnvironmentBuildProfile,
+  EnvironmentManager,
+} from '../environments/EnvironmentManager';
 import { createRCVehicleRig, syncVehicleRig, VehicleRig } from '../vehicles/VehicleFactory';
 import { VehicleEffects } from '../vehicles/VehicleEffects';
 import {
@@ -36,7 +56,8 @@ export interface GameCallbacks {
   onScreenChange: (screen: GameScreenState) => void;
   onHUDUpdate: (hud: RaceHUDData) => void;
   onCameraModeChange: (mode: CameraMode) => void;
-  onWebGLContextLost?: (lost: boolean) => void;
+  onLoadingProgress?: (progress: LoadingProgress) => void;
+  onDeviceLost?: (reason: string) => void;
 }
 
 interface ActiveRacer {
@@ -51,30 +72,11 @@ interface ActiveRacer {
   ai: AIDriver | null;
 }
 
-function detectSoftwareWebGL(): boolean {
-  try {
-    if (typeof navigator !== 'undefined' && navigator.webdriver) return true;
-    if (typeof document === 'undefined') return false;
-    const scratch = document.createElement('canvas');
-    const gl =
-      (scratch.getContext('webgl2') as WebGLRenderingContext | null) ||
-      (scratch.getContext('webgl') as WebGLRenderingContext | null);
-    if (!gl) return false;
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    if (dbg) {
-      const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '');
-      if (/SwiftShader|llvmpipe|Software|Mesa/i.test(renderer)) return true;
-    }
-  } catch {
-    // ignore
-  }
-  return false;
-}
-
 export class Game {
   private canvas: HTMLCanvasElement;
-  private engine: Engine;
+  private engine: AbstractEngine;
   private scene: Scene;
+  private computeField: WebGPUComputeField;
   private assets: AssetManager;
   private envManager: EnvironmentManager;
   private activeEnv!: ActiveEnvironment;
@@ -84,8 +86,9 @@ export class Game {
   private callbacks: GameCallbacks;
 
   public selectedEnvironment: PlayableEnvironmentId = 'forest';
-  public readonly isSoftwareGl: boolean;
+  public readonly isSoftwareGl = false;
   public track: GeneratedTrack;
+  public lastBuildProfile: EnvironmentBuildProfile | null = null;
 
   private screenState: GameScreenState = 'title';
   private garageOpen = false;
@@ -108,8 +111,6 @@ export class Game {
   private hudEmitAccum = 0;
   private elapsedTotalSec = 0;
   private impactAudioCooldown = 0;
-  private swTimer: number | null = null;
-  private swRaf: number | null = null;
   private disposed = false;
 
   public static async create(
@@ -117,55 +118,69 @@ export class Game {
     initialSettings: GameSettings,
     callbacks: GameCallbacks,
   ): Promise<Game> {
-    const isSoftwareGl = detectSoftwareWebGL();
-    let engine: Engine;
-    let actualCanvas = canvas;
+    const webgpuEngine: WebGPUEngine = await createExclusiveWebGPUEngine(
+      canvas,
+      initialSettings.graphicsQuality,
+      callbacks.onLoadingProgress,
+    );
 
-    try {
-      engine = new Engine(actualCanvas, !isSoftwareGl, {
-        preserveDrawingBuffer: false,
-        stencil: true,
-        antialias: !isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      const { NullEngine } = await import('@babylonjs/core');
-      engine = new NullEngine() as unknown as Engine;
-    }
-
-    return new Game(actualCanvas, initialSettings, callbacks, engine, isSoftwareGl);
+    const game = new Game(canvas, initialSettings, callbacks, webgpuEngine);
+    callbacks.onLoadingProgress?.({
+      stage: 'shaders',
+      progress: computeStageProgress('shaders', 0.45),
+      label: 'Compiling WGSL shaders & shadows',
+    });
+    await game.waitUntilSceneReady();
+    callbacks.onLoadingProgress?.({
+      stage: 'ready',
+      progress: computeStageProgress('ready', 1),
+      label: 'Track ready',
+    });
+    return game;
   }
 
   public getRenderingCanvas(): HTMLCanvasElement {
     return (this.engine.getRenderingCanvas() as HTMLCanvasElement) || this.canvas;
   }
 
+  public async waitUntilSceneReady(): Promise<void> {
+    try {
+      await Promise.race([
+        this.scene.whenReadyAsync(),
+        new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      ]);
+    } catch {
+      // Allow launch even if an optional resource finishes compiling on first draw
+    }
+  }
+
   constructor(
     canvas: HTMLCanvasElement,
     initialSettings: GameSettings,
     callbacks: GameCallbacks,
-    providedEngine?: Engine,
-    providedSoftwareGl?: boolean,
+    providedEngine: AbstractEngine,
   ) {
     this.canvas = canvas;
     this.settings = { ...initialSettings };
     this.callbacks = callbacks;
-    this.isSoftwareGl = providedSoftwareGl ?? detectSoftwareWebGL();
-
-    if (providedEngine) {
-      this.engine = providedEngine;
-    } else {
-      this.engine = new Engine(canvas, !this.isSoftwareGl, {
-        preserveDrawingBuffer: false,
-        stencil: true,
-        antialias: !this.isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-    }
+    this.engine = providedEngine;
     this.applyHardwareScaling();
 
     this.scene = new Scene(this.engine);
-    this.assets = new AssetManager(this.scene, this.isSoftwareGl);
+    callbacks.onLoadingProgress?.({
+      stage: 'compute',
+      progress: computeStageProgress('compute', 0.65),
+      label: 'Preparing GPU compute pipelines',
+    });
+    this.computeField = new WebGPUComputeField(this.scene);
+    registerSceneComputeField(this.scene, this.computeField);
+
+    callbacks.onLoadingProgress?.({
+      stage: 'assets',
+      progress: computeStageProgress('assets', 0.6),
+      label: 'Generating procedural PBR textures',
+    });
+    this.assets = new AssetManager(this.scene, false);
     this.envManager = new EnvironmentManager();
     this.track = createTrackFromDefinition(FOREST_RUSH_TRACK);
     this.racingCamera = new RacingCamera(this.scene);
@@ -173,69 +188,46 @@ export class Game {
     this.audio.setVolume(this.settings.masterVolume);
     this.audio.setMuted(this.settings.muted);
 
-    // Build initial Forest Rush environment & starting grid
+    callbacks.onLoadingProgress?.({
+      stage: 'world',
+      progress: computeStageProgress('world', 0.65),
+      label: 'Building track, terrain & foliage',
+    });
     this.buildWorld();
+
+    callbacks.onLoadingProgress?.({
+      stage: 'racers',
+      progress: computeStageProgress('racers', 0.7),
+      label: 'Tuning RC suspension & grid',
+    });
     this.spawnRacers();
+    this.racingCamera.snapFlyoverTo(this.track, 0);
+    this.scene.updateTransformMatrix(true);
     this.bindEvents();
 
-    // Ensure ParticleSystem / scene animation delta never returns 0 or explodes across slow frames
-    Scene.MaxDeltaTime = this.isSoftwareGl ? 120 : 100;
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __rcRushEngineInfo?: Record<string, unknown> }).__rcRushEngineInfo = {
+        isWebGPU: Boolean(this.engine.isWebGPU),
+        backend: this.engine.isWebGPU ? 'webgpu' : 'unknown',
+        computeFieldSupported: this.computeField.supported,
+      };
+    }
 
-    // Render loop: on software WebGL, pace with fenceSync afterDraw() gap so Chromium compositor never starves
+    Scene.MaxDeltaTime = 100;
+
     let prevTime = performance.now();
     const stepAndRender = () => {
       if (this.disposed) return;
       const now = performance.now();
       const rawDt = (now - prevTime) / 1000;
       prevTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), this.isSoftwareGl ? 0.12 : 0.05);
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       const wallDt = Math.min(Math.max(rawDt, 0.001), 0.6);
-      if (this.isSoftwareGl) {
-        this.engine.beginFrame();
-      }
       this.tick(dt, wallDt);
       this.scene.render();
-      if (this.isSoftwareGl) {
-        this.engine.endFrame();
-      }
     };
 
-    const afterDraw = (cb: () => void) => {
-      const gl = (this.engine as unknown as { _gl?: WebGL2RenderingContext })._gl ?? null;
-      if (!gl || typeof gl.fenceSync !== 'function') {
-        this.swTimer = window.setTimeout(cb, 120);
-        return;
-      }
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (this.disposed) {
-          if (sync) gl.deleteSync(sync);
-          return;
-        }
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          this.swTimer = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          this.swTimer = window.setTimeout(cb, 80);
-        }
-      };
-      this.swTimer = window.setTimeout(poll, 5);
-    };
-
-    if (this.isSoftwareGl) {
-      const tickSoftware = () => {
-        if (this.disposed) return;
-        this.swRaf = requestAnimationFrame(() => {
-          stepAndRender();
-          afterDraw(tickSoftware);
-        });
-      };
-      tickSoftware();
-    } else {
-      this.engine.runRenderLoop(stepAndRender);
-    }
+    this.engine.runRenderLoop(stepAndRender);
   }
 
   public setEnvironment(envId: PlayableEnvironmentId): void {
@@ -249,6 +241,7 @@ export class Game {
             ? CASCADE_CREEK_TRACK
             : FOREST_RUSH_TRACK;
     this.track = createTrackFromDefinition(def);
+    this.computeField.reset();
     this.buildWorld();
     this.spawnRacers();
   }
@@ -271,15 +264,40 @@ export class Game {
     );
     this.activeEnv = built.env;
     this.shadowGenerator = built.shadowGenerator;
+    this.lastBuildProfile = built.env.profile ?? null;
+    const isDev =
+      typeof import.meta !== 'undefined' &&
+      Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+    if (isDev && typeof window !== 'undefined' && built.env.profile) {
+      const win = window as unknown as {
+        __rcRushPerf?: EnvironmentBuildProfile;
+        __rcRushStats?: () => Record<string, unknown>;
+      };
+      win.__rcRushPerf = built.env.profile;
+      win.__rcRushStats = () => ({
+        environmentId: this.selectedEnvironment,
+        quality: this.settings.graphicsQuality,
+        isSoftwareGl: this.isSoftwareGl,
+        totalMeshes: this.scene.meshes.length,
+        activeMeshes: this.scene.getActiveMeshes().length,
+        totalVertices: this.scene.getTotalVertices(),
+        activeIndices: this.scene.getActiveIndices(),
+        drawCalls: (this.engine as unknown as { _drawCalls?: { current?: number } })._drawCalls?.current ?? null,
+        shadowCasters: this.shadowGenerator?.getShadowMap()?.renderList?.length ?? 0,
+        treeCount: built.env.profile?.treeCount ?? 0,
+        treeLodStats: built.env.profile?.treeLodStats ?? null,
+        cameraPos: {
+          x: Number(this.racingCamera.camera.position.x.toFixed(1)),
+          y: Number(this.racingCamera.camera.position.y.toFixed(1)),
+          z: Number(this.racingCamera.camera.position.z.toFixed(1)),
+        },
+      });
+    }
     this.activeEnv.setGarageDepthOfField?.(this.garageOpen);
     this.audio.setEnvironmentPreset(this.selectedEnvironment);
   }
 
   private applyHardwareScaling(): void {
-    if (this.isSoftwareGl) {
-      this.engine.setHardwareScalingLevel(2.0);
-      return;
-    }
     const maxDpr =
       this.settings.graphicsQuality === 'low'
         ? 1.0
@@ -504,6 +522,7 @@ export class Game {
     this.audio.unlock();
     this.garageOpen = false;
     this.activeEnv?.setGarageDepthOfField?.(false);
+    this.computeField.reset();
     this.spawnRacers();
     this.racePhase = 'countdown';
     this.countdownTimer = 3.2;
@@ -543,6 +562,7 @@ export class Game {
     this.audio.setRaceActive(false);
     this.garageOpen = false;
     this.activeEnv?.setGarageDepthOfField?.(false);
+    this.computeField.reset();
     this.spawnRacers();
     this.setScreenState('title');
   }
@@ -626,9 +646,29 @@ export class Game {
         grounded: r.physics.grounded,
       }));
 
+    const updateComputeWakeField = () => {
+      this.computeField.update(
+        dt,
+        this.elapsedTotalSec,
+        this.racers.map((r) => ({
+          x: r.physics.position.x,
+          y: r.physics.position.y,
+          z: r.physics.position.z,
+          dirX: Math.sin(r.physics.yaw),
+          dirZ: Math.cos(r.physics.yaw),
+          speed: r.physics.speed,
+          slip: r.physics.slipRatio,
+          grounded: r.physics.grounded,
+          wetnessCarry: Math.min(1, r.effects.getWetTireTimer() / 2.5),
+        })),
+      );
+    };
+
     if (this.screenState === 'title') {
+      updateComputeWakeField();
       if (this.garageOpen && player) {
         this.racingCamera.updateTurntable(player.physics, dt);
+        this.scene.updateTransformMatrix();
         const focus = new Vector3(
           player.physics.position.x,
           player.physics.position.y,
@@ -644,6 +684,7 @@ export class Game {
         this.audio.updateEnvironmentAudio(dt, envRes.wind, focus);
       } else {
         this.racingCamera.updateFlyover(this.track, dt);
+        this.scene.updateTransformMatrix();
         const envRes = this.activeEnv.update(
           dt,
           this.elapsedTotalSec,
@@ -750,13 +791,15 @@ export class Game {
       }
     }
 
-    // Update living environment (wind, sky/clouds, 3D grass flattening, puddle splashes)
+    // Update WebGPU compute wake field + living environment (wind, sky/clouds, grass flattening, puddle splashes)
+    updateComputeWakeField();
     const focusPos = player
       ? new Vector3(player.physics.position.x, player.physics.position.y, player.physics.position.z)
       : camPos;
     if (player) {
       this.racingCamera.updateChase(player.physics, this.track, dt);
     }
+    this.scene.updateTransformMatrix();
     const envRes = this.activeEnv.update(
       dt,
       this.elapsedTotalSec,
@@ -972,15 +1015,6 @@ export class Game {
     this.engine.resize();
   };
 
-  private onContextLost = (e: Event): void => {
-    e.preventDefault();
-    this.callbacks.onWebGLContextLost?.(true);
-  };
-
-  private onContextRestored = (): void => {
-    this.callbacks.onWebGLContextLost?.(false);
-  };
-
   private bindEvents(): void {
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.onKeyDown);
@@ -991,16 +1025,19 @@ export class Game {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
-    if (this.canvas?.addEventListener) {
-      this.canvas.addEventListener('webglcontextlost', this.onContextLost);
-      this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+
+    const gpuDevice = (this.engine as unknown as { _device?: GPUDevice })._device;
+    if (gpuDevice?.lost) {
+      void gpuDevice.lost.then((info) => {
+        if (!this.disposed) {
+          this.callbacks.onDeviceLost?.(info.message || 'WebGPU graphics device was lost.');
+        }
+      });
     }
   }
 
   public dispose(): void {
     this.disposed = true;
-    if (this.swTimer !== null && typeof clearTimeout !== 'undefined') clearTimeout(this.swTimer);
-    if (this.swRaf !== null && typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this.swRaf);
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDown);
       window.removeEventListener('keyup', this.onKeyUp);
@@ -1010,13 +1047,10 @@ export class Game {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
-    if (this.canvas?.removeEventListener) {
-      this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
-      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
-    }
 
     this.clearRacers();
     this.activeEnv?.dispose();
+    this.computeField.dispose();
     this.assets.dispose();
     this.audio.dispose();
     this.scene.dispose();

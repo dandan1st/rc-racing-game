@@ -22,6 +22,7 @@ import { GrassSystem } from './GrassSystem';
 import { WaterSystem, PuddleSplashEvent } from './WaterSystem';
 import type { WindUniformState } from './VegetationWindPlugin';
 import { CASCADE_WATERFALL } from './CascadeHydrology';
+import { WebGPUComputeParticles } from './WebGPUComputeParticles';
 
 export class EnvironmentEffects {
   public readonly windSystem: WindSystem;
@@ -29,8 +30,12 @@ export class EnvironmentEffects {
   public readonly grass: GrassSystem;
   public readonly water: WaterSystem;
   public readonly sharedWind: WindUniformState;
+  public readonly skyBuildDurationMs: number;
+  public readonly buildDurationMs: number;
 
+  private readonly scene: Scene;
   private readonly assets: AssetManager;
+  private readonly computeSwarm: WebGPUComputeParticles;
   private readonly pollenPS: IParticleSystem;
   private readonly leavesPS: IParticleSystem;
   private readonly streamMistPS: IParticleSystem;
@@ -60,6 +65,8 @@ export class EnvironmentEffects {
     weatherPreset: WeatherPresetId = 'clear',
     initialReflectors?: ReadonlyArray<AbstractMesh>,
   ) {
+    const tEffectsStart = performance.now();
+    this.scene = scene;
     this.assets = assets;
     this.flagMeshes = flagMeshes;
     this.sharedWind = sharedWind;
@@ -70,6 +77,8 @@ export class EnvironmentEffects {
     const hasWildWater = this.isForest || this.isCascade;
 
     this.windSystem = new WindSystem();
+    this.computeSwarm = new WebGPUComputeParticles(scene, quality, preset);
+    const tSkyStart = performance.now();
     this.sky = new ProceduralSky(
       scene,
       sunDirectionToSky,
@@ -78,6 +87,7 @@ export class EnvironmentEffects {
       preset,
       sharedCloudShadow,
     );
+    this.skyBuildDurationMs = performance.now() - tSkyStart;
     this.grass = new GrassSystem(
       track,
       scene,
@@ -179,6 +189,7 @@ export class EnvironmentEffects {
     }
 
     this.setWeatherPreset(weatherPreset);
+    this.buildDurationMs = performance.now() - tEffectsStart;
   }
 
   public setWeatherPreset(preset: WeatherPresetId): void {
@@ -243,6 +254,7 @@ export class EnvironmentEffects {
       this.rainPS.gravity.set(wind.velX * 2.2 - 1.2, -22.0, wind.velZ * 2.2 - 0.6);
     }
 
+    this.computeSwarm.update(dt, elapsedSec, wind, focusPos, this.scene);
     this.grass.update(elapsedSec, wind, cameraPos, 1.0, vehicles, this.sky.shadowState);
     const splashes = this.water.update(elapsedSec, wind, cameraPos, vehicles, this.sky.shadowState);
 
@@ -258,6 +270,7 @@ export class EnvironmentEffects {
   }
 
   public dispose(): void {
+    this.computeSwarm.dispose();
     this.assets.effectsLibrary.disposeSystem(this.pollenPS);
     this.assets.effectsLibrary.disposeSystem(this.leavesPS);
     this.assets.effectsLibrary.disposeSystem(this.streamMistPS);

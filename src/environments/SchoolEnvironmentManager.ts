@@ -10,10 +10,13 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
-import { GeneratedTrack } from '../tracks/TrackGenerator';
+import {
+  createClosestSampleScratch,
+  GeneratedTrack,
+} from '../tracks/TrackGenerator';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import type { ActiveEnvironment } from './EnvironmentManager';
+import type { ActiveEnvironment, EnvironmentBuildProfile } from './EnvironmentManager';
 import { createSharedEnvironmentRig } from './SharedEnvironmentRig';
 import { evaluateSchoolTerrainHeight } from './TerrainGenerator';
 import { buildParkTreesAndShrubs } from './VegetationGenerator';
@@ -46,6 +49,7 @@ export class SchoolEnvironmentManager {
     isSoftwareGl: boolean,
     quality: GraphicsQuality,
   ): { env: ActiveEnvironment; shadowGenerator: ShadowGenerator | null } {
+    const tInitStart = performance.now();
     const root = new TransformNode('schoolEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
     const colliders: ObstacleCollider[] = [];
@@ -61,6 +65,7 @@ export class SchoolEnvironmentManager {
       isSoftwareGl,
     });
     const shadowGenerator = rig.shadowGenerator;
+    const tTerrainStart = performance.now();
 
     const minX = -180;
     const maxX = 200;
@@ -68,10 +73,16 @@ export class SchoolEnvironmentManager {
     const maxZ = 230;
     const seg = 96;
 
-    const positions: number[] = [];
-    const indices: number[] = [];
-    const uvs: number[] = [];
-    const colors: number[] = [];
+    const vertCount = (seg + 1) * (seg + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const indices = new Uint32Array(seg * seg * 6);
+    const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 4);
+    const closestScratch = createClosestSampleScratch();
+
+    let pIdx = 0;
+    let uvIdx = 0;
+    let cIdx = 0;
 
     for (let iz = 0; iz <= seg; iz++) {
       const vz = iz / seg;
@@ -80,7 +91,7 @@ export class SchoolEnvironmentManager {
         const vx = ix / seg;
         const x = minX + (maxX - minX) * vx;
 
-        const closest = track.findClosestSample(x, z);
+        const closest = track.findClosestSampleInto(x, z, closestScratch);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
         const lawnNoise = fbmSchool(x * 0.045, z * 0.045);
@@ -95,25 +106,36 @@ export class SchoolEnvironmentManager {
           b = 0.80;
         }
 
-        positions.push(x, y, z);
-        uvs.push(vx * 44, vz * 44);
-        colors.push(r, g, b, 1.0);
+        positions[pIdx++] = x;
+        positions[pIdx++] = y;
+        positions[pIdx++] = z;
+        uvs[uvIdx++] = vx * 44;
+        uvs[uvIdx++] = vz * 44;
+        colors[cIdx++] = r;
+        colors[cIdx++] = g;
+        colors[cIdx++] = b;
+        colors[cIdx++] = 1.0;
       }
     }
 
     const stride = seg + 1;
+    let iIdx = 0;
     for (let iz = 0; iz < seg; iz++) {
       for (let ix = 0; ix < seg; ix++) {
         const i0 = iz * stride + ix;
         const i1 = i0 + 1;
         const i2 = i0 + stride;
         const i3 = i2 + 1;
-        indices.push(i0, i1, i2);
-        indices.push(i1, i3, i2);
+        indices[iIdx++] = i0;
+        indices[iIdx++] = i1;
+        indices[iIdx++] = i2;
+        indices[iIdx++] = i1;
+        indices[iIdx++] = i3;
+        indices[iIdx++] = i2;
       }
     }
 
-    const normals: number[] = [];
+    const normals = new Float32Array(vertCount * 3);
     VertexData.ComputeNormals(positions, indices, normals);
 
     const schoolGround = new Mesh('schoolGround', scene);
@@ -177,6 +199,9 @@ export class SchoolEnvironmentManager {
     const hallMats: Matrix[] = [];
     const corniceMats: Matrix[] = [];
     const roofMats: Matrix[] = [];
+    const tmpScale = new Vector3();
+    const tmpPos = new Vector3();
+    const tmpQuat = new Quaternion();
     for (let b = 0; b < 24; b++) {
       const angle = (b / 24) * Math.PI * 2;
       const radius = 104 + (b % 3) * 18;
@@ -185,11 +210,24 @@ export class SchoolEnvironmentManager {
       const bH = 18 + ((b * 13) % 18);
       const sx = 0.9 + (b % 3) * 0.18;
       const sz = 0.9 + ((b + 1) % 3) * 0.18;
-      const qYaw = Quaternion.RotationYawPitchRoll(-angle, 0, 0);
+      Quaternion.RotationYawPitchRollToRef(-angle, 0, 0, tmpQuat);
 
-      hallMats.push(Matrix.Compose(new Vector3(sx, bH / 24, sz), qYaw, new Vector3(bx, bH * 0.5, bz)));
-      corniceMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qYaw, new Vector3(bx, bH + 0.35, bz)));
-      roofMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qYaw, new Vector3(bx, bH + 0.78, bz)));
+      const hm = new Matrix();
+      tmpScale.set(sx, bH / 24, sz);
+      tmpPos.set(bx, bH * 0.5, bz);
+      Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, hm);
+      hallMats.push(hm);
+
+      const cm = new Matrix();
+      tmpScale.set(sx, 1, sz);
+      tmpPos.set(bx, bH + 0.35, bz);
+      Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, cm);
+      corniceMats.push(cm);
+
+      const rm = new Matrix();
+      tmpPos.set(bx, bH + 0.78, bz);
+      Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, rm);
+      roofMats.push(rm);
     }
 
     const addBatch = (
@@ -210,7 +248,9 @@ export class SchoolEnvironmentManager {
     addBatch('struct:campusHall', 'campusHalls_batch', brickMat, hallMats, true);
     addBatch('struct:campusCornice', 'campusCornices_batch', stoneTrimMat, corniceMats, false);
     addBatch('struct:campusHippedRoof', 'campusRoofs_batch', roofMat, roofMats, true);
+    const terrainMs = performance.now() - tTerrainStart;
 
+    const tVegStart = performance.now();
     const parkFoliage = buildParkTreesAndShrubs(
       track,
       scene,
@@ -232,8 +272,10 @@ export class SchoolEnvironmentManager {
           evaluateSchoolTerrainHeight(x, z, track, closestSample, absLat, halfW),
       },
     );
+    const vegetationGenerationMs = parkFoliage.buildDurationMs ?? (performance.now() - tVegStart);
     colliders.push(...parkFoliage.colliders);
 
+    const tTrackMeshStart = performance.now();
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
@@ -242,6 +284,8 @@ export class SchoolEnvironmentManager {
       renderQuality,
       sharedCloudShadow,
     );
+    const trackMeshMs = performance.now() - tTrackMeshStart;
+
     const effects = new EnvironmentEffects(
       track,
       scene,
@@ -255,11 +299,32 @@ export class SchoolEnvironmentManager {
       sharedCloudShadow,
     );
 
+    const profile: EnvironmentBuildProfile = {
+      environmentId: 'school',
+      quality: renderQuality,
+      trackGenerationMs: track.generationStats.trackMs,
+      trackSpatialIndexMs: track.generationStats.spatialIndexMs,
+      terrainMs,
+      trackMeshMs,
+      vegetationGenerationMs,
+      grassPlacementMs: effects.grass.placementDurationMs,
+      grassMeshBuildMs: effects.grass.meshBuildDurationMs,
+      waterMs: effects.water.buildDurationMs,
+      effectsMs: effects.buildDurationMs,
+      totalEnvironmentInitMs: performance.now() - tInitStart,
+      treeCount: parkFoliage.treeCount,
+      treeLodStats: parkFoliage.getLodStats(),
+    };
+
     const env: ActiveEnvironment = {
       colliders,
       startLights: trackVisuals.startLights,
       effects,
+      profile,
       update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
+        if (parkFoliage.update(cameraPos)) {
+          profile.treeLodStats = parkFoliage.getLodStats();
+        }
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
         rig.update(focusPos, res.cloudShadow);
         return { wind: res.wind, splashes: res.splashes };

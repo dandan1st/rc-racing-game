@@ -9,9 +9,17 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
-import { GeneratedTrack } from '../tracks/TrackGenerator';
+import {
+  createClosestSampleScratch,
+  GeneratedTrack,
+} from '../tracks/TrackGenerator';
 import { CloudShadowUniformState } from './CloudShadowPlugin';
-import { CASCADE_WATER_LEVEL_Y, sampleCascadeHydrology } from './CascadeHydrology';
+import {
+  CASCADE_WATER_LEVEL_Y,
+  type CascadeHydrologySample,
+  createCascadeHydrologyScratch,
+  sampleCascadeHydrologyInto,
+} from './CascadeHydrology';
 import type { GraphicsQuality, TrackSample } from '../types/game';
 
 export interface TerrainVisuals {
@@ -75,8 +83,9 @@ export function evaluateForestTerrainHeight(
   closestSample: TrackSample,
   absLat: number,
   halfW: number,
+  precomputedHydro?: CascadeHydrologySample,
 ): number {
-  let y = track.getSurroundingTerrainHeight(x, z, closestSample, absLat, halfW);
+  let y = track.getSurroundingTerrainHeight(x, z, closestSample, absLat, halfW, precomputedHydro);
 
   if (absLat > halfW + 2.6) {
     const edgeFade = Math.min(1, (absLat - (halfW + 2.6)) / 4.5);
@@ -137,16 +146,26 @@ export function buildForestTerrain(
   const maxZ = 290;
   const seg = quality === 'low' ? 120 : quality === 'medium' ? 155 : 190;
 
-  const positions: number[] = [];
-  const indices: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
+  const vertCount = (seg + 1) * (seg + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const colors = new Float32Array(vertCount * 4);
+  const indices = new Uint32Array(seg * seg * 6);
   const dryRockMatrices: Matrix[] = [];
   const wetRockMatrices: Matrix[] = [];
   const rootMatrices: Matrix[] = [];
 
   const isCascade = track.definition.environmentId === 'cascade';
   const maxCobbles = isCascade ? 360 : 180;
+  const closestScratch = createClosestSampleScratch();
+  const hydroScratch = isCascade ? createCascadeHydrologyScratch() : null;
+  const tmpScale = new Vector3();
+  const tmpPos = new Vector3();
+  const tmpQuat = new Quaternion();
+
+  let pIdx = 0;
+  let uvIdx = 0;
+  let cIdx = 0;
 
   for (let iz = 0; iz <= seg; iz++) {
     const vz = iz / seg;
@@ -155,13 +174,17 @@ export function buildForestTerrain(
       const vx = ix / seg;
       const x = minX + (maxX - minX) * vx;
 
-      const closest = track.findClosestSample(x, z);
+      const closest = track.findClosestSampleInto(x, z, closestScratch);
       const absLat = Math.abs(closest.lateralOffset);
       const halfW = closest.sample.width * 0.5;
-      const y = evaluateForestTerrainHeight(x, z, track, closest.sample, absLat, halfW);
+      const hydro = hydroScratch ? sampleCascadeHydrologyInto(x, z, hydroScratch) : undefined;
+      const y = evaluateForestTerrainHeight(x, z, track, closest.sample, absLat, halfW, hydro);
 
-      positions.push(x, y, z);
-      uvs.push(vx, vz);
+      positions[pIdx++] = x;
+      positions[pIdx++] = y;
+      positions[pIdx++] = z;
+      uvs[uvIdx++] = vx;
+      uvs[uvIdx++] = vz;
 
       const biomeN = terrainFbm2(x * 0.045, z * 0.045, 3);
       const subN = terrainFbm2(x * 0.14 + 5.1, z * 0.14 - 3.7, 2);
@@ -170,7 +193,6 @@ export function buildForestTerrain(
       let g = 1.0 + (biomeN - 0.5) * 0.10 - (subN - 0.5) * 0.06;
       let b = 0.92 + (biomeN - 0.5) * 0.10;
 
-      const hydro = isCascade ? sampleCascadeHydrology(x, z) : null;
       const inCreekZone = hydro
         ? hydro.distToStream < hydro.streamHalfWidth + 4.2 || hydro.distToPool < 16.5
         : Math.hypot((x - 141) / 42, (z - 125) / 16) < 1.25;
@@ -198,7 +220,10 @@ export function buildForestTerrain(
         g = g * (1 - screeT * 0.45) + 0.66 * screeT * 0.45;
         b = b * (1 - screeT * 0.45) + 0.62 * screeT * 0.45;
       }
-      colors.push(r, g, b, 1.0);
+      colors[cIdx++] = r;
+      colors[cIdx++] = g;
+      colors[cIdx++] = b;
+      colors[cIdx++] = 1.0;
 
       if (quality !== 'low' && absLat > halfW + 2.4 && Math.abs(x) < 195 && Math.abs(z) < 230) {
         const hVal = hash2(Math.round(x * 1.7), Math.round(z * 1.7));
@@ -218,42 +243,46 @@ export function buildForestTerrain(
           const syMul = isCascade ? 0.58 + ((hVal * 5.9) % 0.48) : 1.0;
           const szMul = isCascade ? 0.82 + ((hVal * 8.9) % 0.48) : 1.0;
           const yaw = hVal * Math.PI * 2;
-          const mat = Matrix.Compose(
-            new Vector3(sc * sxMul, sc * syMul, sc * szMul),
-            Quaternion.RotationYawPitchRoll(yaw, 0.08, 0.06),
-            new Vector3(rx, ry, rz),
-          );
+          tmpScale.set(sc * sxMul, sc * syMul, sc * szMul);
+          Quaternion.RotationYawPitchRollToRef(yaw, 0.08, 0.06, tmpQuat);
+          tmpPos.set(rx, ry, rz);
+          const mat = new Matrix();
+          Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, mat);
           if (y < (hydro ? CASCADE_WATER_LEVEL_Y + 0.28 : 0.66)) wetRockMatrices.push(mat);
           else dryRockMatrices.push(mat);
         } else if (y >= 0.95 && hVal > 0.985 && rootMatrices.length < (isCascade ? 95 : 75)) {
           const len = isCascade ? 0.65 + ((hVal * 19) % 1.45) : 0.9 + ((hVal * 17) % 1.3);
           const thick = isCascade ? 0.72 + ((hVal * 13) % 0.75) : 1.0;
           const yaw = (hVal * 11) % (Math.PI * 2);
-          rootMatrices.push(
-            Matrix.Compose(
-              new Vector3(thick, len, thick),
-              Quaternion.RotationYawPitchRoll(yaw, 0, Math.PI * 0.47),
-              new Vector3(x, y - 0.03, z),
-            ),
-          );
+          tmpScale.set(thick, len, thick);
+          Quaternion.RotationYawPitchRollToRef(yaw, 0, Math.PI * 0.47, tmpQuat);
+          tmpPos.set(x, y - 0.03, z);
+          const mat = new Matrix();
+          Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, mat);
+          rootMatrices.push(mat);
         }
       }
     }
   }
 
   const stride = seg + 1;
+  let iIdx = 0;
   for (let iz = 0; iz < seg; iz++) {
     for (let ix = 0; ix < seg; ix++) {
       const i0 = iz * stride + ix;
       const i1 = i0 + 1;
       const i2 = i0 + stride;
       const i3 = i2 + 1;
-      indices.push(i0, i1, i2);
-      indices.push(i1, i3, i2);
+      indices[iIdx++] = i0;
+      indices[iIdx++] = i1;
+      indices[iIdx++] = i2;
+      indices[iIdx++] = i1;
+      indices[iIdx++] = i3;
+      indices[iIdx++] = i2;
     }
   }
 
-  const normals: number[] = [];
+  const normals = new Float32Array(vertCount * 3);
   VertexData.ComputeNormals(positions, indices, normals);
 
   const terrainMesh = new Mesh('forestTerrain', scene);

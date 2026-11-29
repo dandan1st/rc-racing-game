@@ -1,7 +1,7 @@
 import { AbstractMesh, Scene, ShadowGenerator, Vector3 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
 import { buildForestTerrain, TerrainVisuals } from './TerrainGenerator';
-import { buildForestVegetation, VegetationResult } from './VegetationGenerator';
+import { buildForestVegetation, type TreeLodRuntimeStats, VegetationResult } from './VegetationGenerator';
 import { EnvironmentEffects } from './EnvironmentEffects';
 import type { WindSample } from './WindSystem';
 import type { PuddleSplashEvent } from './WaterSystem';
@@ -12,10 +12,28 @@ import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder
 import { GeneratedTrack } from '../tracks/TrackGenerator';
 import type { GraphicsQuality, ObstacleCollider, PlayableEnvironmentId } from '../types/game';
 
+export interface EnvironmentBuildProfile {
+  environmentId: PlayableEnvironmentId | 'desert';
+  quality: GraphicsQuality;
+  trackGenerationMs: number;
+  trackSpatialIndexMs: number;
+  terrainMs: number;
+  trackMeshMs: number;
+  vegetationGenerationMs: number;
+  grassPlacementMs: number;
+  grassMeshBuildMs: number;
+  waterMs: number;
+  effectsMs: number;
+  totalEnvironmentInitMs: number;
+  treeCount?: number;
+  treeLodStats?: TreeLodRuntimeStats;
+}
+
 export interface ActiveEnvironment {
   colliders: ObstacleCollider[];
   startLights: BuiltTrackVisuals['startLights'];
   effects: EnvironmentEffects;
+  profile?: EnvironmentBuildProfile;
   update: (
     dt: number,
     elapsedSec: number,
@@ -48,6 +66,7 @@ export class EnvironmentManager {
       return this.schoolManager.buildEnvironment(track, scene, assets, isSoftwareGl, quality);
     }
 
+    const tInitStart = performance.now();
     const sunDirFromSky = new Vector3(-0.45, -0.78, -0.42).normalize();
     const sunDirToSky = sunDirFromSky.scale(-1);
     const isCascade = environmentId === 'cascade';
@@ -66,6 +85,7 @@ export class EnvironmentManager {
     const sharedCloudShadow = assets.sharedCloudShadow;
     sharedCloudShadow.lowQuality = isSoftwareGl || renderQuality === 'low';
 
+    const tTerrainStart = performance.now();
     const terrain: TerrainVisuals = buildForestTerrain(
       track,
       scene,
@@ -73,6 +93,9 @@ export class EnvironmentManager {
       renderQuality,
       sharedCloudShadow,
     );
+    const terrainMs = performance.now() - tTerrainStart;
+
+    const tTrackMeshStart = performance.now();
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
@@ -81,6 +104,9 @@ export class EnvironmentManager {
       renderQuality,
       sharedCloudShadow,
     );
+    const trackMeshMs = performance.now() - tTrackMeshStart;
+
+    const tVegStart = performance.now();
     const vegetation: VegetationResult = buildForestVegetation(
       track,
       scene,
@@ -91,6 +117,8 @@ export class EnvironmentManager {
       sharedWind,
       sharedCloudShadow,
     );
+    const vegetationGenerationMs = vegetation.buildDurationMs ?? (performance.now() - tVegStart);
+
     const effects = new EnvironmentEffects(
       track,
       scene,
@@ -106,11 +134,32 @@ export class EnvironmentManager {
       [terrain.terrainMesh, ...trackVisuals.bridgeMeshes, ...vegetation.treeMeshes],
     );
 
+    const profile: EnvironmentBuildProfile = {
+      environmentId,
+      quality: renderQuality,
+      trackGenerationMs: track.generationStats.trackMs,
+      trackSpatialIndexMs: track.generationStats.spatialIndexMs,
+      terrainMs,
+      trackMeshMs,
+      vegetationGenerationMs,
+      grassPlacementMs: effects.grass.placementDurationMs,
+      grassMeshBuildMs: effects.grass.meshBuildDurationMs,
+      waterMs: effects.water.buildDurationMs,
+      effectsMs: effects.buildDurationMs,
+      totalEnvironmentInitMs: performance.now() - tInitStart,
+      treeCount: vegetation.treeCount,
+      treeLodStats: vegetation.getLodStats(),
+    };
+
     const env: ActiveEnvironment = {
       colliders: vegetation.colliders,
       startLights: trackVisuals.startLights,
       effects,
+      profile,
       update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
+        if (vegetation.update(cameraPos)) {
+          profile.treeLodStats = vegetation.getLodStats();
+        }
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
         rig.update(focusPos, res.cloudShadow);
         return { wind: res.wind, splashes: res.splashes };

@@ -11,9 +11,11 @@ import type { GraphicsQuality } from '../types/game';
 import type { AssetRegistry } from './AssetRegistry';
 import {
   createAngularGranitePrototype,
+  createBroadleafLod2CanopyPrototype,
   createBroadleafTrunkPrototype,
   createBroadleafVolumetricClusterPrototype,
   createCobblePrototype,
+  createConiferLod2CanopyPrototype,
   createConiferTrunkPrototype,
   createConiferVolumetricWhorlPrototype,
   createFernPrototype,
@@ -23,6 +25,8 @@ import {
   createGroundPlantPrototype,
   createRiverStonePrototype,
   createSculptedClodOrPebble,
+  createShrubPrototype,
+  createTreeStumpPrototype,
   createWeatheredBoulderPrototype,
 } from './geometry/NatureGeometryBuilders';
 import {
@@ -77,6 +81,9 @@ export type GeometryAssetId =
   | 'tree:spruceBough'
   | 'tree:broadleafCrown'
   | 'tree:broadleafCrownWarm'
+  | 'tree:pineLod2Canopy'
+  | 'tree:spruceLod2Canopy'
+  | 'tree:broadleafLod2Canopy'
   // 2. Vegetation
   | 'veg:shrub'
   | 'veg:fern'
@@ -126,6 +133,7 @@ export type GeometryAssetId =
   | 'detail:exposedRoot'
   | 'detail:fallenLog'
   | 'detail:brokenBranch'
+  | 'detail:treeStump'
   | 'detail:pebble'
   | 'detail:soilClod'
   | 'detail:debris';
@@ -140,6 +148,9 @@ export const ALL_GEOMETRY_ASSET_IDS: ReadonlyArray<GeometryAssetId> = [
   'tree:spruceBough',
   'tree:broadleafCrown',
   'tree:broadleafCrownWarm',
+  'tree:pineLod2Canopy',
+  'tree:spruceLod2Canopy',
+  'tree:broadleafLod2Canopy',
   'veg:shrub',
   'veg:fern',
   'veg:grassTuft0',
@@ -184,6 +195,7 @@ export const ALL_GEOMETRY_ASSET_IDS: ReadonlyArray<GeometryAssetId> = [
   'detail:exposedRoot',
   'detail:fallenLog',
   'detail:brokenBranch',
+  'detail:treeStump',
   'detail:pebble',
   'detail:soilClod',
   'detail:debris',
@@ -207,6 +219,8 @@ export interface ThinInstanceBatchOptions {
 }
 
 export class ProceduralGeometryLibrary {
+  private readonly vertexDataCache = new WeakMap<Mesh, VertexData>();
+
   constructor(
     private readonly scene: Scene,
     private readonly registry: AssetRegistry,
@@ -216,17 +230,24 @@ export class ProceduralGeometryLibrary {
   }
 
   private resolveDetail(quality: string, lodLevel: number): {
+    lodLevel: 0 | 1 | 2;
     lowDetail: boolean;
     subdiv: number;
     tess: number;
     boughArms: number;
   } {
+    const clampedLod: 0 | 1 | 2 = lodLevel >= 2 ? 2 : lodLevel === 1 ? 1 : 0;
     const lowDetail =
-      this.isSoftwareGl || quality === 'low' || lodLevel >= 1;
-    const subdiv = lowDetail ? 1 : lodLevel === 0 && (quality === 'high' || quality === 'ultra') ? 2 : 1;
-    const tess = lowDetail ? 6 : 10;
-    const boughArms = lowDetail ? 5 : 6;
-    return { lowDetail, subdiv, tess, boughArms };
+      this.isSoftwareGl || quality === 'low' || clampedLod >= 1;
+    const subdiv =
+      clampedLod >= 1
+        ? 0
+        : !lowDetail && (quality === 'high' || quality === 'ultra')
+          ? 2
+          : 1;
+    const tess = clampedLod >= 2 ? 4 : clampedLod === 1 ? 5 : lowDetail ? 6 : 10;
+    const boughArms = clampedLod >= 2 ? 3 : clampedLod === 1 ? 4 : lowDetail ? 5 : 6;
+    return { lodLevel: clampedLod, lowDetail, subdiv, tess, boughArms };
   }
 
   private registerAllFactories(): void {
@@ -253,25 +274,61 @@ export class ProceduralGeometryLibrary {
 
     // 1. Trees
     reg('tree:pineTrunk', (n, seed, d) =>
-      createConiferTrunkPrototype(n, 8.8, 0.42, this.scene, seed, d.lowDetail),
+      createConiferTrunkPrototype(n, 8.8, 0.42, this.scene, seed, d.lowDetail, d.lodLevel, 'pine'),
     );
     reg('tree:spruceTrunk', (n, seed, d) =>
-      createConiferTrunkPrototype(n, 7.4, 0.36, this.scene, seed, d.lowDetail),
+      createConiferTrunkPrototype(n, 7.4, 0.36, this.scene, seed, d.lowDetail, d.lodLevel, 'spruce'),
     );
     reg('tree:broadleafTrunk', (n, seed, d) =>
-      createBroadleafTrunkPrototype(n, this.scene, seed, d.lowDetail),
+      createBroadleafTrunkPrototype(n, this.scene, seed, d.lowDetail, d.lodLevel),
     );
     reg('tree:pineBoughLow', (n, seed, d) =>
-      createConiferVolumetricWhorlPrototype(n, 3.2, 1.05, 0.48, d.boughArms + 1, this.scene, seed, d.subdiv),
+      createConiferVolumetricWhorlPrototype(
+        n,
+        3.2,
+        1.05,
+        0.48,
+        d.lodLevel >= 1 ? 4 : d.boughArms + 1,
+        this.scene,
+        seed,
+        d.subdiv,
+      ),
     );
     reg('tree:pineBoughMid', (n, seed, d) =>
-      createConiferVolumetricWhorlPrototype(n, 2.45, 0.92, 0.38, d.boughArms, this.scene, seed, d.subdiv),
+      createConiferVolumetricWhorlPrototype(
+        n,
+        2.45,
+        0.92,
+        0.38,
+        d.lodLevel >= 1 ? 4 : d.boughArms,
+        this.scene,
+        seed,
+        d.subdiv,
+      ),
     );
-    reg('tree:pineBoughTop', (n, seed) =>
-      createConiferVolumetricWhorlPrototype(n, 1.55, 0.85, 0.26, 5, this.scene, seed, 1),
+    reg('tree:pineBoughTop', (n, seed, d) =>
+      createConiferVolumetricWhorlPrototype(
+        n,
+        1.55,
+        0.85,
+        0.26,
+        d.lodLevel >= 1 ? 4 : 5,
+        this.scene,
+        seed,
+        d.lodLevel >= 1 ? 0 : 1,
+      ),
     );
     reg('tree:spruceBough', (n, seed, d) =>
-      createConiferVolumetricWhorlPrototype(n, 2.75, 1.0, 0.58, d.boughArms + 1, this.scene, seed, d.subdiv),
+      createConiferVolumetricWhorlPrototype(
+        n,
+        2.75,
+        1.0,
+        0.58,
+        d.lodLevel >= 1 ? 4 : d.boughArms + 1,
+        this.scene,
+        seed,
+        d.subdiv,
+      ),
     );
     reg('tree:broadleafCrown', (n, seed, d) =>
       createBroadleafVolumetricClusterPrototype(n, 2.15, this.scene, seed, d.subdiv),
@@ -279,13 +336,22 @@ export class ProceduralGeometryLibrary {
     reg('tree:broadleafCrownWarm', (n, seed, d) =>
       createBroadleafVolumetricClusterPrototype(n, 2.05, this.scene, seed, d.subdiv),
     );
+    reg('tree:pineLod2Canopy', (n, seed) =>
+      createConiferLod2CanopyPrototype(n, 'pine', this.scene, seed),
+    );
+    reg('tree:spruceLod2Canopy', (n, seed) =>
+      createConiferLod2CanopyPrototype(n, 'spruce', this.scene, seed),
+    );
+    reg('tree:broadleafLod2Canopy', (n, seed) =>
+      createBroadleafLod2CanopyPrototype(n, this.scene, seed),
+    );
 
     // 2. Vegetation
-    reg('veg:shrub', (n, seed) =>
-      createBroadleafVolumetricClusterPrototype(n, 0.85, this.scene, seed, 1),
+    reg('veg:shrub', (n, seed, d) =>
+      createShrubPrototype(n, this.scene, seed, d.lodLevel >= 1 ? 0 : d.lowDetail ? 1 : 2),
     );
-    reg('veg:fern', (n, _seed, d) =>
-      createFernPrototype(n, this.scene, d.lowDetail ? 3 : 5),
+    reg('veg:fern', (n, seed, d) =>
+      createFernPrototype(n, this.scene, d.lowDetail ? 3 : 5, seed),
     );
     reg('veg:grassTuft0', (n, _seed, d) =>
       createGrassClusterGeometry(n, this.scene, 0, d.lowDetail ? 2 : 3),
@@ -400,6 +466,9 @@ export class ProceduralGeometryLibrary {
     reg('detail:brokenBranch', (n, seed, d) =>
       createBrokenBranchPrototype(n, this.scene, seed, d.lowDetail ? 5 : 6),
     );
+    reg('detail:treeStump', (n, seed, d) =>
+      createTreeStumpPrototype(n, this.scene, seed, d.lowDetail),
+    );
     reg('detail:pebble', (n, seed) =>
       createSculptedClodOrPebble(n, this.scene, 0.11, 0.52, seed, 1),
     );
@@ -438,11 +507,16 @@ export class ProceduralGeometryLibrary {
   ): Mesh | null {
     if (transforms.length === 0) return null;
 
-    // Copy geometry data from the shared cached prototype so the prototype itself stays clean
-    const container = new Mesh(name, this.scene);
-    const vd = VertexData.ExtractFromMesh(sourceProto, true, true);
-    vd.applyToMesh(container, false);
+    // Extract VertexData once per prototype and apply to a fresh Mesh so each thinInstance batch
+    // owns an isolated Geometry (world0..3 / color attributes cannot collide across batches).
+    let vd = this.vertexDataCache.get(sourceProto);
+    if (!vd) {
+      vd = VertexData.ExtractFromMesh(sourceProto);
+      this.vertexDataCache.set(sourceProto, vd);
+    }
 
+    const container = new Mesh(name, this.scene);
+    vd.applyToMesh(container, false);
     container.parent = parent;
     container.material = material;
     container.isVisible = true;

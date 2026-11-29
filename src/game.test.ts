@@ -1170,7 +1170,8 @@ test('Bark012, LeafSet001, and PineNeedles001 tree PBR integration: UVs, seamles
 
     const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
     const veg = buildForestVegetation(track, scene, mockAssets, null, 'low', true, sharedWind, sharedCloud);
-    assert.ok(veg.treeMeshes.length > 50, 'Forest must spawn pine, spruce, and broadleaf trees');
+    assert.ok(veg.treeCount > 50, 'Forest must spawn pine, spruce, and broadleaf trees');
+    assert.ok(veg.treeMeshes.length >= 6 && veg.treeMeshes.length <= 32, `Expected batched LOD tree pools, got ${veg.treeMeshes.length}`);
 
     type PBRMat = import('@babylonjs/core').PBRMaterial;
     const barkMat = scene.materials.find((m) => m.name === 'bark012SharedMat') as PBRMat;
@@ -1407,7 +1408,744 @@ test('CascadeHydrology, Cascade WaterSystem waterfall & streams, multi-scale Gra
   assert.equal(computeStreamAudioGain(140, 125, 'forest'), 1);
 });
 
+test('Track spatial grid matches brute-force closest sample across all 4 tracks including seam and finite-diff probes', async () => {
+  const { CASCADE_CREEK_TRACK } = await import('./levels/cascadeCreek');
+  const { METRO_MINI_PRIX_TRACK } = await import('./levels/cityStreet');
+  const { SCHOOL_YARD_TRACK } = await import('./levels/schoolYard');
+  const { createClosestSampleScratch } = await import('./tracks/TrackGenerator');
 
+  const bruteForceClosest = (track: ReturnType<typeof createTrackFromDefinition>, x: number, z: number) => {
+    const samples = track.samples;
+    let bestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < samples.length; i++) {
+      const p = samples[i].position;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    const center = samples[bestIdx];
+    const proj = (x - center.position.x) * center.tangent.x + (z - center.position.z) * center.tangent.z;
+    const segStep = track.totalLength / samples.length;
+    const refined = track.sampleAtDistance(center.distance + Math.max(-segStep, Math.min(segStep, proj)));
+    const dx = x - refined.position.x;
+    const dz = z - refined.position.z;
+    return {
+      bestIdx,
+      distSqXZ: dx * dx + dz * dz,
+      lateralOffset: dx * refined.flatRight.x + dz * refined.flatRight.z,
+    };
+  };
 
+  const defs = [FOREST_RUSH_TRACK, CASCADE_CREEK_TRACK, METRO_MINI_PRIX_TRACK, SCHOOL_YARD_TRACK];
+  for (const def of defs) {
+    const track = createTrackFromDefinition(def);
+    assert.ok(track.generationStats.trackMs > 0, `${def.id} must record positive trackMs`);
+    assert.ok(track.generationStats.spatialIndexMs >= 0, `${def.id} must record spatialIndexMs`);
 
+    const scratch = createClosestSampleScratch();
+    const nearbyScratch = createClosestSampleScratch();
+    const testCoords: Array<[number, number]> = [];
 
+    // Sample points around track centerline, lateral edges, and loop seam (distance ~ 0 and totalLength)
+    const numAnchors = 24;
+    for (let k = 0; k < numAnchors; k++) {
+      const s = track.samples[Math.floor((k / numAnchors) * track.samples.length)];
+      testCoords.push([s.position.x, s.position.z]);
+      testCoords.push([s.position.x + s.flatRight.x * 7.5, s.position.z + s.flatRight.z * 7.5]);
+      testCoords.push([s.position.x - s.flatRight.x * 10.0, s.position.z - s.flatRight.z * 10.0]);
+    }
+    // Seam wrap checks
+    const s0 = track.samples[0];
+    const sLast = track.samples[track.samples.length - 1];
+    testCoords.push([(s0.position.x + sLast.position.x) * 0.5, (s0.position.z + sLast.position.z) * 0.5]);
+    // Far outer perimeter points across [-220..220]
+    for (let gx = -220; gx <= 220; gx += 55) {
+      for (let gz = -220; gz <= 220; gz += 55) {
+        testCoords.push([gx, gz]);
+      }
+    }
+
+    for (const [qx, qz] of testCoords) {
+      const bf = bruteForceClosest(track, qx, qz);
+      const gridRes = track.findClosestSample(qx, qz);
+      const intoRes = track.findClosestSampleInto(qx, qz, scratch);
+
+      assert.equal(gridRes.sampleIndex, bf.bestIdx, `${def.id} grid sampleIndex mismatch at (${qx.toFixed(2)}, ${qz.toFixed(2)})`);
+      assert.equal(intoRes.sampleIndex, bf.bestIdx, `${def.id} findClosestSampleInto sampleIndex mismatch at (${qx.toFixed(2)}, ${qz.toFixed(2)})`);
+      assert.ok(Math.abs(gridRes.distSqXZ - bf.distSqXZ) < 1e-6);
+      assert.ok(Math.abs(intoRes.distSqXZ - bf.distSqXZ) < 1e-6);
+      assert.ok(Math.abs(intoRes.lateralOffset - bf.lateralOffset) < 1e-5);
+
+      // Verify finite-difference nearby probe (+0.35m X) matches brute-force when staying on the same local branch
+      const px = qx + 0.35;
+      const bfPx = bruteForceClosest(track, px, qz);
+      const nearPx = track.findClosestSampleNearbyInto(px, qz, intoRes.sampleIndex, nearbyScratch);
+      const idxDiff = Math.abs(bfPx.bestIdx - intoRes.sampleIndex);
+      if (Math.min(idxDiff, track.samples.length - idxDiff) <= 2) {
+        assert.equal(nearPx.sampleIndex, bfPx.bestIdx, `${def.id} nearby +X probe mismatch at (${px.toFixed(2)}, ${qz.toFixed(2)})`);
+      }
+    }
+  }
+});
+
+test('Environment subsystems record non-negative buildDurationMs profiling timings', async () => {
+  const { NullEngine, RawTexture, Scene, Vector3 } = await import('@babylonjs/core');
+  const { GrassSystem } = await import('./environments/GrassSystem');
+  const { WaterSystem } = await import('./environments/WaterSystem');
+  const { buildForestVegetation } = await import('./environments/VegetationGenerator');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralMaterialLibrary } = await import('./assets/ProceduralMaterialLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+
+  const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, true);
+    const matLib = new ProceduralMaterialLibrary(scene, registry, texLib, true);
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, true);
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const barkSet = texLib.getBark012Textures();
+    const leafSet = texLib.getLeafSet001Textures();
+    const pineSet = texLib.getPineNeedles001Textures();
+    const sharedWind = { timeSec: 0, windVec: new Vector3(0.4, 0.5, 0.2) };
+    const sharedCloud = createDefaultCloudShadowState(true);
+    const mockAssets = {
+      bark012Albedo: barkSet.albedo,
+      bark012Normal: barkSet.normal,
+      bark012Roughness: barkSet.roughness,
+      bark012Ao: barkSet.ao,
+      leafSet001Albedo: leafSet.albedo,
+      leafSet001Normal: leafSet.normal,
+      leafSet001Roughness: leafSet.roughness,
+      leafSet001Opacity: leafSet.opacity,
+      pineNeedles001Albedo: pineSet.albedo,
+      pineNeedles001Normal: pineSet.normal,
+      pineNeedles001Roughness: pineSet.roughness,
+      pineNeedles001Opacity: pineSet.opacity,
+      fernFrondTex: dummyTex,
+      geometryLibrary: geoLib,
+      sharedCloudShadow: sharedCloud,
+      createPBRMaterial: (name: string, opts: import('./assets/ProceduralMaterialLibrary').PBRMaterialCreateOptions) =>
+        matLib.getOrCreatePBRMaterial(name, opts),
+      getMaterialPreset: (preset: import('./assets/ProceduralMaterialLibrary').MaterialPresetType, opts?: import('./assets/ProceduralMaterialLibrary').MaterialPresetOptions) =>
+        matLib.getPresetMaterial(preset, opts),
+      getGeometry: (id: import('./assets/ProceduralGeometryLibrary').GeometryAssetId, opts?: import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions) =>
+        geoLib.getGeometry(id, opts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const sunDir = new Vector3(0.45, 0.78, 0.42).normalize();
+    const grass = new GrassSystem(track, scene, sunDir, 'low', true, 'forest', mockAssets);
+    const water = new WaterSystem(track, scene, sunDir, true, true, { quality: 'low' });
+    const veg = buildForestVegetation(track, scene, mockAssets, null, 'low', true, sharedWind, sharedCloud);
+
+    assert.ok(grass.placementDurationMs >= 0);
+    assert.ok(grass.meshBuildDurationMs >= 0);
+    assert.ok(water.buildDurationMs >= 0);
+    assert.ok((veg.buildDurationMs ?? -1) >= 0);
+
+    veg.dispose();
+    water.dispose();
+    grass.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('Phase 2 Tree LOD hysteresis, geometry reduction across LOD 0/1/2, wind differentiation, and shadow optimization', async () => {
+  const { DirectionalLight, NullEngine, RawTexture, Scene, ShadowGenerator, Vector3, VertexBuffer } = await import('@babylonjs/core');
+  const { getTreeLodThresholds, selectTreeLodWithHysteresis } = await import('./environments/TreeLod');
+  const { createBroadleafTrunkPrototype, createConiferTrunkPrototype } = await import('./assets/geometry/NatureGeometryBuilders');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralMaterialLibrary } = await import('./assets/ProceduralMaterialLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+  const { buildForestVegetation, buildParkTreesAndShrubs } = await import('./environments/VegetationGenerator');
+  const { CASCADE_CREEK_TRACK } = await import('./levels/cascadeCreek');
+  const { METRO_MINI_PRIX_TRACK } = await import('./levels/cityStreet');
+  const { SCHOOL_YARD_TRACK } = await import('./levels/schoolYard');
+
+  // 1. Hysteresis stability & quality threshold scaling
+  const highTh = getTreeLodThresholds('high', false);
+  const lowTh = getTreeLodThresholds('low', false);
+  const swTh = getTreeLodThresholds('ultra', true);
+  assert.ok(highTh.lod0Dist > lowTh.lod0Dist);
+  assert.ok(highTh.lod1Dist > lowTh.lod1Dist);
+  assert.equal(swTh.lod0Dist, lowTh.lod0Dist, 'Software WebGL must clamp to low LOD thresholds');
+
+  // Verify deadband prevents oscillation when hovering around lod0Dist (48 +/- 4.5m)
+  let lod: 0 | 1 | 2 = 0;
+  lod = selectTreeLodWithHysteresis(lod, 49 * 49, highTh);
+  assert.equal(lod, 0, 'Tree at LOD0 must remain LOD0 inside hysteresis exit band (49m < 52.5m)');
+  lod = selectTreeLodWithHysteresis(lod, 53 * 53, highTh);
+  assert.equal(lod, 1, 'Tree at LOD0 must demote to LOD1 past exit threshold (53m > 52.5m)');
+  lod = selectTreeLodWithHysteresis(lod, 46 * 46, highTh);
+  assert.equal(lod, 1, 'Tree at LOD1 must remain LOD1 inside hysteresis enter band (46m > 43.5m)');
+  lod = selectTreeLodWithHysteresis(lod, 42 * 42, highTh);
+  assert.equal(lod, 0, 'Tree at LOD1 must promote to LOD0 below enter threshold (42m < 43.5m)');
+
+  // Verify LOD1 <-> LOD2 transitions and direct jumps
+  lod = selectTreeLodWithHysteresis(0, 140 * 140, highTh);
+  assert.equal(lod, 2, 'Sudden camera teleport must jump directly from LOD0 to LOD2');
+  lod = selectTreeLodWithHysteresis(2, 114 * 114, highTh);
+  assert.equal(lod, 2, 'Tree at LOD2 must hold inside enterLod1 deadband');
+  lod = selectTreeLodWithHysteresis(2, 105 * 105, highTh);
+  assert.equal(lod, 1, 'Tree at LOD2 must promote cleanly to LOD1 below enterLod1');
+  lod = selectTreeLodWithHysteresis(2, 20 * 20, highTh);
+  assert.equal(lod, 0, 'Sudden camera teleport close to distant tree must jump LOD2 -> LOD0');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    // 2. Verify vertex color.a branch stiffness tier on broadleaf trunk/branches + progressive LOD triangle reduction
+    const oakL0 = createBroadleafTrunkPrototype('oak_l0', scene, 707, false, 0);
+    const oakL1 = createBroadleafTrunkPrototype('oak_l1', scene, 707, false, 1);
+    const oakL2 = createBroadleafTrunkPrototype('oak_l2', scene, 707, false, 2);
+    const oakColors = oakL0.getVerticesData(VertexBuffer.ColorKind)!;
+    let minAlpha = 1;
+    let maxAlpha = 0;
+    for (let i = 3; i < oakColors.length; i += 4) {
+      minAlpha = Math.min(minAlpha, oakColors[i]);
+      maxAlpha = Math.max(maxAlpha, oakColors[i]);
+    }
+    assert.ok(minAlpha < 0.25 && maxAlpha > 0.85, `Broadleaf wood must encode trunk vs small branch wind stiffness in color.a, got [${minAlpha}, ${maxAlpha}]`);
+    assert.ok(oakL0.getTotalIndices() > oakL1.getTotalIndices(), 'Broadleaf trunk LOD1 must have fewer triangles than LOD0');
+    assert.ok(oakL1.getTotalIndices() > oakL2.getTotalIndices(), 'Broadleaf trunk LOD2 must have fewer triangles than LOD1');
+    assert.ok(oakL2.getTotalIndices() / 3 <= 70, `LOD2 oak trunk should stay <= 70 tris, got ${oakL2.getTotalIndices() / 3}`);
+    oakL0.dispose();
+    oakL1.dispose();
+    oakL2.dispose();
+
+    const pineL0 = createConiferTrunkPrototype('pine_l0', 8.8, 0.42, scene, 101, false, 0);
+    const pineL1 = createConiferTrunkPrototype('pine_l1', 8.8, 0.42, scene, 101, false, 1);
+    const pineL2 = createConiferTrunkPrototype('pine_l2', 8.8, 0.42, scene, 101, false, 2);
+    assert.ok(pineL0.getTotalIndices() > pineL1.getTotalIndices() && pineL1.getTotalIndices() > pineL2.getTotalIndices());
+    pineL0.dispose();
+    pineL1.dispose();
+    pineL2.dispose();
+
+    // 3. Verify ProceduralGeometryLibrary LOD0 -> LOD1 -> LOD2 foliage & canopy proxies
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, false);
+    const matLib = new ProceduralMaterialLibrary(scene, registry, texLib, false);
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, false);
+
+    const oakCrown0 = geoLib.getGeometry('tree:broadleafCrown', { quality: 'high', seed: 909, lodLevel: 0 });
+    const oakCrown1 = geoLib.getGeometry('tree:broadleafCrown', { quality: 'high', seed: 909, lodLevel: 1 });
+    const oakCanopy2 = geoLib.getGeometry('tree:broadleafLod2Canopy', { quality: 'high', seed: 909, lodLevel: 2 });
+    assert.ok(oakCrown0.getTotalIndices() > oakCrown1.getTotalIndices() * 2, 'Broadleaf crown LOD1 must cut triangles sharply');
+    assert.ok(oakCanopy2.getTotalIndices() / 3 <= 60, 'Broadleaf LOD2 canopy proxy must stay <= 60 tris');
+
+    const pineWhorl0 = geoLib.getGeometry('tree:pineBoughLow', { quality: 'high', seed: 303, lodLevel: 0 });
+    const pineWhorl1 = geoLib.getGeometry('tree:pineBoughLow', { quality: 'high', seed: 303, lodLevel: 1 });
+    const pineCanopy2 = geoLib.getGeometry('tree:pineLod2Canopy', { quality: 'high', seed: 303, lodLevel: 2 });
+    assert.ok(pineWhorl0.getTotalIndices() > pineWhorl1.getTotalIndices() * 2, 'Pine bough LOD1 must cut triangles sharply');
+    assert.ok(pineCanopy2.getTotalIndices() / 3 <= 60, 'Pine LOD2 canopy proxy must stay <= 60 tris');
+
+    const uv2 = pineCanopy2.getVerticesData(VertexBuffer.UVKind)!;
+    for (let i = 0; i < uv2.length; i++) {
+      assert.ok(uv2[i] >= 0 && uv2[i] <= 1, 'LOD2 canopy UVs must remain inside [0,1]');
+    }
+
+    // 4. Verify live LOD distribution, shadow caster reduction, and camera update across tracks
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const barkSet = texLib.getBark012Textures();
+    const leafSet = texLib.getLeafSet001Textures();
+    const pineSet = texLib.getPineNeedles001Textures();
+    const sharedWind = { timeSec: 0, windVec: new Vector3(0.45, 0.55, 0.25) };
+    const sharedCloud = createDefaultCloudShadowState(false);
+    const mockAssets = {
+      bark012Albedo: barkSet.albedo,
+      bark012Normal: barkSet.normal,
+      bark012Roughness: barkSet.roughness,
+      bark012Ao: barkSet.ao,
+      leafSet001Albedo: leafSet.albedo,
+      leafSet001Normal: leafSet.normal,
+      leafSet001Roughness: leafSet.roughness,
+      leafSet001Opacity: leafSet.opacity,
+      pineNeedles001Albedo: pineSet.albedo,
+      pineNeedles001Normal: pineSet.normal,
+      pineNeedles001Roughness: pineSet.roughness,
+      pineNeedles001Opacity: pineSet.opacity,
+      fernFrondTex: dummyTex,
+      geometryLibrary: geoLib,
+      sharedCloudShadow: sharedCloud,
+      createPBRMaterial: (name: string, opts: import('./assets/ProceduralMaterialLibrary').PBRMaterialCreateOptions) =>
+        matLib.getOrCreatePBRMaterial(name, opts),
+      getMaterialPreset: (preset: import('./assets/ProceduralMaterialLibrary').MaterialPresetType, opts?: import('./assets/ProceduralMaterialLibrary').MaterialPresetOptions) =>
+        matLib.getPresetMaterial(preset, opts),
+      getGeometry: (id: import('./assets/ProceduralGeometryLibrary').GeometryAssetId, opts?: import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions) =>
+        geoLib.getGeometry(id, opts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const sun = new DirectionalLight('testSun', new Vector3(-0.45, -0.78, -0.42).normalize(), scene);
+    const sg = new ShadowGenerator(1024, sun);
+    const cascadeTrack = createTrackFromDefinition(CASCADE_CREEK_TRACK);
+    const cascadeVeg = buildForestVegetation(cascadeTrack, scene, mockAssets, sg, 'high', false, sharedWind, sharedCloud);
+
+    const initStats = cascadeVeg.getLodStats();
+    assert.equal(initStats.lod0 + initStats.lod1 + initStats.lod2, cascadeVeg.treeCount);
+    assert.ok(initStats.lod0 > 0 && initStats.lod1 > 0 && initStats.lod2 > 0, `Cascade must distribute trees across LOD 0/1/2, got ${JSON.stringify(initStats)}`);
+    assert.ok(initStats.activeTreeDrawBatches <= 30, `Active batched tree draw calls must stay compact, got ${initStats.activeTreeDrawBatches}`);
+    assert.ok(initStats.treeShadowCasters <= 12, `Tree shadow caster batches must stay <= 12, got ${initStats.treeShadowCasters}`);
+    assert.ok((sg.getShadowMap()?.renderList?.length ?? 0) <= 50, `Total shadow caster list must stay compact (<50), got ${sg.getShadowMap()?.renderList?.length}`);
+
+    // Verify LOD2 materials have zero VegetationWindPlugin attached
+    const barkLod2 = scene.materials.find((m) => m.name === 'bark012Lod2Mat');
+    const pineLod2 = scene.materials.find((m) => m.name === 'pineNeedles001PineLod2Mat');
+    assert.ok(barkLod2 && !barkLod2.pluginManager?.getPlugin('VegetationWindPlugin'), 'LOD2 bark material must disable wind shader plugin');
+    assert.ok(pineLod2 && !pineLod2.pluginManager?.getPlugin('VegetationWindPlugin'), 'LOD2 foliage material must disable wind shader plugin');
+
+    // Verify far camera forces all trees to LOD2 with zero active tree shadow casters
+    const changedFar = cascadeVeg.update(new Vector3(950, 20, 950));
+    assert.equal(changedFar, true);
+    const farStats = cascadeVeg.getLodStats();
+    assert.equal(farStats.lod0, 0);
+    assert.equal(farStats.lod1, 0);
+    assert.equal(farStats.lod2, cascadeVeg.treeCount);
+    assert.equal(farStats.treeShadowCasters, 0, 'Far LOD2-only view must cast zero tree shadows');
+    // Second identical update must early-exit cleanly (no buffer reupload)
+    assert.equal(cascadeVeg.update(new Vector3(950, 20, 950)), false);
+
+    // Park tracks (City & School) also run cleanly through unified Tree LOD controller
+    const cityTrack = createTrackFromDefinition(METRO_MINI_PRIX_TRACK);
+    const cityVeg = buildParkTreesAndShrubs(cityTrack, scene, mockAssets, sg, 'high', false, sharedWind, sharedCloud, {
+      preset: 'city',
+      seed: 6613,
+      treeCount: 28,
+      shrubCount: 36,
+      minRoadClearance: 6.2,
+      maxRoadDistance: 22,
+      maxArenaRadius: 94,
+      evaluateGroundY: () => 0.14,
+    });
+    assert.ok(cityVeg.treeCount >= 18);
+    cityVeg.update(new Vector3(500, 10, 500));
+    assert.equal(cityVeg.getLodStats().lod2, cityVeg.treeCount);
+
+    const schoolTrack = createTrackFromDefinition(SCHOOL_YARD_TRACK);
+    const schoolVeg = buildParkTreesAndShrubs(schoolTrack, scene, mockAssets, sg, 'medium', false, sharedWind, sharedCloud, {
+      preset: 'school',
+      seed: 8821,
+      treeCount: 38,
+      shrubCount: 48,
+      minRoadClearance: 5.5,
+      maxRoadDistance: 24,
+      maxArenaRadius: 94,
+      evaluateGroundY: () => 0.2,
+    });
+    assert.ok(schoolVeg.treeCount >= 22);
+
+    schoolVeg.dispose();
+    cityVeg.dispose();
+    cascadeVeg.dispose();
+    sg.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('Phase 3 nature realism: PBR gammaSpace, pine vs spruce trunks, rock triplanar UVs, grounded shrubs & tree stumps', async () => {
+  const { NullEngine, RawTexture, Scene, Vector3, VertexBuffer } = await import('@babylonjs/core');
+  const {
+    createAngularGranitePrototype,
+    createCobblePrototype,
+    createConiferTrunkPrototype,
+    createFracturedSedimentaryPrototype,
+    createRiverStonePrototype,
+    createShrubPrototype,
+    createTreeStumpPrototype,
+    createWeatheredBoulderPrototype,
+  } = await import('./assets/geometry/NatureGeometryBuilders');
+  const { AssetRegistry } = await import('./assets/AssetRegistry');
+  const { ProceduralTextureLibrary } = await import('./assets/ProceduralTextureLibrary');
+  const { ProceduralMaterialLibrary } = await import('./assets/ProceduralMaterialLibrary');
+  const { ProceduralGeometryLibrary } = await import('./assets/ProceduralGeometryLibrary');
+  const { buildForestVegetation } = await import('./environments/VegetationGenerator');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const registry = new AssetRegistry();
+    const texLib = new ProceduralTextureLibrary(scene, registry, false);
+    const matLib = new ProceduralMaterialLibrary(scene, registry, texLib, false);
+    const geoLib = new ProceduralGeometryLibrary(scene, registry, false);
+
+    // 1. Explicit color-space enforcement across all 5 PBR texture sets
+    const bark = texLib.getBark012Textures();
+    assert.equal(bark.albedo.gammaSpace, true);
+    assert.equal(bark.normal.gammaSpace, false);
+    assert.equal(bark.roughness.gammaSpace, false);
+    assert.equal(bark.ao.gammaSpace, false);
+
+    const leaf = texLib.getLeafSet001Textures();
+    assert.equal(leaf.albedo.gammaSpace, true);
+    assert.equal(leaf.normal.gammaSpace, false);
+    assert.equal(leaf.roughness.gammaSpace, false);
+    assert.equal(leaf.opacity.gammaSpace, false);
+
+    const pineTex = texLib.getPineNeedles001Textures();
+    assert.equal(pineTex.albedo.gammaSpace, true);
+    assert.equal(pineTex.normal.gammaSpace, false);
+    assert.equal(pineTex.roughness.gammaSpace, false);
+    assert.equal(pineTex.opacity.gammaSpace, false);
+
+    const grassTex = texLib.getGrass005Textures();
+    assert.equal(grassTex.albedo.gammaSpace, true);
+    assert.equal(grassTex.normal.gammaSpace, false);
+    assert.equal(grassTex.roughness.gammaSpace, false);
+    assert.equal(grassTex.ao.gammaSpace, false);
+
+    const foliageTex = texLib.getFoliage001Textures();
+    assert.equal(foliageTex.albedo.gammaSpace, true);
+    assert.equal(foliageTex.normal.gammaSpace, false);
+    assert.equal(foliageTex.roughness.gammaSpace, false);
+    assert.equal(foliageTex.opacity.gammaSpace, false);
+
+    // 2. Species-distinct pine vs spruce trunk prototypes
+    const pineL0 = createConiferTrunkPrototype('p3_pine', 8.8, 0.42, scene, 101, false, 0, 'pine');
+    const spruceL0 = createConiferTrunkPrototype('p3_spruce', 7.4, 0.36, scene, 202, false, 0, 'spruce');
+    assert.notEqual(
+      pineL0.getTotalIndices(),
+      spruceL0.getTotalIndices(),
+      'Scots pine and Norway spruce trunks must construct distinct branch structures',
+    );
+    pineL0.dispose();
+    spruceL0.dispose();
+
+    // 3. Rock builders must expose valid triplanar/box-projected UVs and non-empty normals
+    const rockProtos = [
+      createAngularGranitePrototype('p3_granite', scene, 17, 2),
+      createRiverStonePrototype('p3_river', scene, 31, 2),
+      createFracturedSedimentaryPrototype('p3_sed', scene, 48, 3),
+      createWeatheredBoulderPrototype('p3_boulder', scene, 53, 3),
+      createCobblePrototype('p3_cobble', scene, 71, 2),
+    ];
+    for (const r of rockProtos) {
+      const uvs = r.getVerticesData(VertexBuffer.UVKind);
+      const norms = r.getVerticesData(VertexBuffer.NormalKind);
+      assert.ok(uvs && uvs.length > 0, `${r.name} must have triplanar UVs`);
+      assert.ok(norms && norms.length > 0, `${r.name} must have valid normals`);
+      for (let i = 0; i < uvs.length; i++) {
+        assert.ok(Number.isFinite(uvs[i]), `${r.name} UV must be finite`);
+      }
+      r.dispose();
+    }
+
+    // 4. Shrub grounding & tree stump heartwood cut-face contrast
+    const shrub = createShrubPrototype('p3_shrub', scene, 1010, 2);
+    shrub.computeWorldMatrix(true);
+    const shrubBounds = shrub.getBoundingInfo().boundingBox;
+    assert.ok(
+      shrubBounds.minimum.y >= -0.25 && shrubBounds.minimum.y <= 0.15,
+      `Shrub base must anchor near y=0, got min.y=${shrubBounds.minimum.y}`,
+    );
+    assert.ok(shrubBounds.maximum.y >= 0.45, 'Shrub canopy must rise cleanly above ground');
+    shrub.dispose();
+
+    const stump = createTreeStumpPrototype('p3_stump', scene, 71, false);
+    const stumpColors = stump.getVerticesData(VertexBuffer.ColorKind)!;
+    let maxRed = 0;
+    for (let i = 0; i < stumpColors.length; i += 4) {
+      maxRed = Math.max(maxRed, stumpColors[i]);
+    }
+    assert.ok(maxRed > 1.0, `Tree stump cut face must highlight pale heartwood contrast (>1.0), got ${maxRed}`);
+    stump.dispose();
+
+    assert.ok(geoLib.listGeometryIds().includes('detail:treeStump'), 'detail:treeStump must be registered');
+
+    // 5. Forest vegetation uses static deadwood bark012StaticMat & spawns tree stumps
+    const dummyTex = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false);
+    const sharedWind = { timeSec: 0, windVec: new Vector3(0.45, 0.55, 0.25) };
+    const sharedCloud = createDefaultCloudShadowState(false);
+    const mockAssets = {
+      bark012Albedo: bark.albedo,
+      bark012Normal: bark.normal,
+      bark012Roughness: bark.roughness,
+      bark012Ao: bark.ao,
+      leafSet001Albedo: leaf.albedo,
+      leafSet001Normal: leaf.normal,
+      leafSet001Roughness: leaf.roughness,
+      leafSet001Opacity: leaf.opacity,
+      pineNeedles001Albedo: pineTex.albedo,
+      pineNeedles001Normal: pineTex.normal,
+      pineNeedles001Roughness: pineTex.roughness,
+      pineNeedles001Opacity: pineTex.opacity,
+      fernFrondTex: dummyTex,
+      geometryLibrary: geoLib,
+      sharedCloudShadow: sharedCloud,
+      createPBRMaterial: (name: string, opts: import('./assets/ProceduralMaterialLibrary').PBRMaterialCreateOptions) =>
+        matLib.getOrCreatePBRMaterial(name, opts),
+      getMaterialPreset: (preset: import('./assets/ProceduralMaterialLibrary').MaterialPresetType, opts?: import('./assets/ProceduralMaterialLibrary').MaterialPresetOptions) =>
+        matLib.getPresetMaterial(preset, opts),
+      getGeometry: (id: import('./assets/ProceduralGeometryLibrary').GeometryAssetId, opts?: import('./assets/ProceduralGeometryLibrary').GeometryRequestOptions) =>
+        geoLib.getGeometry(id, opts),
+    } as unknown as import('./core/AssetManager').AssetManager;
+
+    const track = createTrackFromDefinition(FOREST_RUSH_TRACK);
+    const veg = buildForestVegetation(track, scene, mockAssets, null, 'high', false, sharedWind, sharedCloud);
+    const barkStaticMat = scene.materials.find((m) => m.name === 'bark012StaticMat');
+    assert.ok(barkStaticMat, 'bark012StaticMat must be created for stumps, logs, and roots');
+    assert.ok(!barkStaticMat!.pluginManager?.getPlugin('VegetationWindPlugin'), 'bark012StaticMat must not sway with wind');
+    assert.ok(
+      scene.meshes.some((m) => m.name.startsWith('veg_stumps')),
+      'Forest vegetation must spawn batched weathered tree stumps',
+    );
+    veg.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('WebGPU exclusive runtime: loading stages, failure classification, WGSL plugins, and compute pipelines', async () => {
+  const {
+    LOADING_STAGES,
+    computeStageProgress,
+    classifyWebGPUFailure,
+    WebGPUUnsupportedError,
+  } = await import('./core/WebGPURuntime');
+  const {
+    WAKE_FIELD_COMPUTE_WGSL,
+    WebGPUComputeField,
+    packComputeVehiclesPayload,
+    registerSceneComputeField,
+    getSceneComputeField,
+  } = await import('./core/WebGPUComputeField');
+  const {
+    COMPUTE_SWARM_WGSL,
+    WebGPUComputeParticles,
+    getComputeSwarmParticleCount,
+    buildInitialParticleSwarmData,
+  } = await import('./environments/WebGPUComputeParticles');
+  const { DirtShaderPlugin } = await import('./tracks/DirtShaderPlugin');
+  const { GrassBladePlugin } = await import('./environments/GrassSystem');
+  const { CloudShadowPlugin } = await import('./environments/CloudShadowPlugin');
+  const { VegetationWindPlugin } = await import('./environments/VegetationWindPlugin');
+  const { TreeFoliagePlugin } = await import('./environments/TreeFoliagePlugin');
+  const { NullEngine, PBRMaterial, Scene, ShaderLanguage, Vector3, Vector4 } = await import('@babylonjs/core');
+
+  // 1. Staged progress bar monotonicity & bounds
+  let prevMax = 0;
+  for (const s of LOADING_STAGES) {
+    assert.ok(s.minProgress >= prevMax, `Stage ${s.id} must not regress progress`);
+    assert.ok(s.maxProgress >= s.minProgress && s.maxProgress <= 100);
+    assert.ok(s.label.length > 0);
+    prevMax = s.maxProgress;
+  }
+  assert.equal(computeStageProgress('ready', 1), 100);
+  assert.equal(computeStageProgress('checking', 0), LOADING_STAGES[0].minProgress);
+
+  // 2. Failure classification for unsupported browsers / adapters / insecure context
+  const insecure = classifyWebGPUFailure(null, { isSecureContext: false, hasNavigatorGpu: false });
+  assert.equal(insecure.reason, 'insecure-context');
+  assert.equal(insecure.supported, false);
+
+  const noGpu = classifyWebGPUFailure(null, { isSecureContext: true, hasNavigatorGpu: false });
+  assert.equal(noGpu.reason, 'no-navigator-gpu');
+  assert.match(noGpu.message, /no WebGL fallback/i);
+
+  const noAdapter = classifyWebGPUFailure(new Error('No suitable GPU adapter found'), {
+    isSecureContext: true,
+    hasNavigatorGpu: true,
+  });
+  assert.equal(noAdapter.reason, 'no-adapter');
+
+  const devErr = classifyWebGPUFailure(new Error('WebGPU device lost during creation'), {
+    isSecureContext: true,
+    hasNavigatorGpu: true,
+  });
+  assert.equal(devErr.reason, 'device-failed');
+
+  const wrapped = new WebGPUUnsupportedError(noGpu);
+  assert.equal(wrapped.name, 'WebGPUUnsupportedError');
+  assert.equal(wrapped.info.reason, 'no-navigator-gpu');
+
+  // 3. Verify all MaterialPluginBase classes declare native WGSL support + valid WGSL code
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    const computeField = new WebGPUComputeField(scene);
+    registerSceneComputeField(scene, computeField);
+    assert.equal(getSceneComputeField(scene), computeField);
+    assert.equal(computeField.supported, false, 'NullEngine has no WebGPU compute hardware');
+
+    const matA = new PBRMaterial('wgslDirtMat', scene);
+    const dirtPlugin = new DirtShaderPlugin(matA, 'forestFloor');
+    assert.equal(dirtPlugin.isCompatible(ShaderLanguage.WGSL), true);
+    const dirtVertWgsl = dirtPlugin.getCustomCode('vertex', ShaderLanguage.WGSL);
+    const dirtFragWgsl = dirtPlugin.getCustomCode('fragment', ShaderLanguage.WGSL);
+    assert.ok(dirtVertWgsl?.CUSTOM_VERTEX_DEFINITIONS?.includes('vDirtWorldPos'));
+    assert.ok(dirtFragWgsl?.CUSTOM_FRAGMENT_DEFINITIONS?.includes('uWakeFieldTex'));
+    assert.ok(dirtFragWgsl?.CUSTOM_FRAGMENT_DEFINITIONS?.includes('textureSampleLevel'));
+
+    const matB = new PBRMaterial('wgslGrassMat', scene);
+    const grassPlugin = new GrassBladePlugin(
+      matB,
+      {
+        timeSec: 0,
+        windVec: new Vector3(0.4, 0.5, 0.2),
+        cameraVec: new Vector3(0, 10, -20),
+        csOffsetSun: new Vector4(0, 0, 0.5, 0.5),
+        csParams: new Vector4(0, 0.45, 0.4, 0),
+        carVecs: [new Vector4(), new Vector4(), new Vector4(), new Vector4()],
+      },
+      true,
+    );
+    assert.equal(grassPlugin.isCompatible(ShaderLanguage.WGSL), true);
+    const grassVertWgsl = grassPlugin.getCustomCode('vertex', ShaderLanguage.WGSL);
+    const grassFragWgsl = grassPlugin.getCustomCode('fragment', ShaderLanguage.WGSL);
+    assert.ok(grassVertWgsl?.CUSTOM_VERTEX_DEFINITIONS?.includes('aGrassTint'));
+    assert.ok(grassVertWgsl?.CUSTOM_VERTEX_UPDATE_WORLDPOS?.includes('uWakeFieldTex'));
+    assert.ok(grassFragWgsl?.CUSTOM_FRAGMENT_BEFORE_LIGHTS?.includes('fragmentInputs.vGrassTint'));
+
+    const matC = new PBRMaterial('wgslCloudMat', scene);
+    const cloudPlugin = new CloudShadowPlugin(matC, createDefaultCloudShadowState(false));
+    assert.equal(cloudPlugin.isCompatible(ShaderLanguage.WGSL), true);
+    assert.ok(cloudPlugin.getCustomCode('fragment', ShaderLanguage.WGSL)?.CUSTOM_FRAGMENT_BEFORE_LIGHTS?.includes('csSampleCloudMask'));
+
+    const matD = new PBRMaterial('wgslVegMat', scene);
+    const vegPlugin = new VegetationWindPlugin(
+      matD,
+      { timeSec: 0, windVec: new Vector3(0.4, 0.5, 0.2) },
+      { swayAmplitude: 0.14, partMode: 'broadleaf' },
+    );
+    assert.equal(vegPlugin.isCompatible(ShaderLanguage.WGSL), true);
+    assert.ok(vegPlugin.getCustomCode('vertex', ShaderLanguage.WGSL)?.CUSTOM_VERTEX_UPDATE_WORLDPOS?.includes('worldPos'));
+
+    const matE = new PBRMaterial('wgslFoliageMat', scene);
+    const foliagePlugin = new TreeFoliagePlugin(matE, 'pine');
+    assert.equal(foliagePlugin.isCompatible(ShaderLanguage.WGSL), true);
+    assert.ok(foliagePlugin.getCustomCode('fragment', ShaderLanguage.WGSL)?.CUSTOM_FRAGMENT_BEFORE_LIGHTS?.includes('surfaceAlbedo'));
+
+    // 4. Verify WGSL compute shader kernels & vehicle wake packing math
+    assert.ok(WAKE_FIELD_COMPUTE_WGSL.includes('@compute @workgroup_size(8, 8, 1)'));
+    assert.ok(WAKE_FIELD_COMPUTE_WGSL.includes('textureStore(outTex'));
+    assert.ok(COMPUTE_SWARM_WGSL.includes('@compute @workgroup_size(64, 1, 1)'));
+
+    const carPos = new Float32Array(16);
+    const carKin = new Float32Array(16);
+    packComputeVehiclesPayload(
+      [{ x: 10, y: 1, z: -20, dirX: 3, dirZ: 4, speed: 18, slip: 0.35, grounded: true, wetnessCarry: 0.75 }],
+      carPos,
+      carKin,
+    );
+    assert.equal(carPos[0], 10);
+    assert.equal(carPos[1], -20);
+    assert.ok(Math.abs(carPos[2] - 0.6) < 1e-5 && Math.abs(carPos[3] - 0.8) < 1e-5, 'Direction must normalize cleanly');
+    assert.equal(carKin[0], 18);
+    assert.equal(carKin[2], 1);
+    assert.equal(carKin[3], 0.75);
+
+    computeField.update(1 / 60, 1.0, [{ x: 0, y: 0, z: 0, dirX: 0, dirZ: 1, speed: 5, slip: 0.1, grounded: true }]);
+    computeField.reset();
+
+    // 5. Verify GPU Compute particle swarm counts & initial buffer layout
+    assert.ok(getComputeSwarmParticleCount('ultra') > getComputeSwarmParticleCount('low'));
+    const initBuf = buildInitialParticleSwarmData(getComputeSwarmParticleCount('medium'), 'forest');
+    assert.equal(initBuf.length, getComputeSwarmParticleCount('medium') * 12);
+    const swarm = new WebGPUComputeParticles(scene, 'medium', 'forest');
+    assert.equal(swarm.supported, false);
+    swarm.update(1 / 60, 1.0, { velX: 1, velZ: 0.5, dirX: 0.89, dirZ: 0.45, strength: 0.6, gustFactor: 0.2 }, new Vector3(), scene);
+    swarm.dispose();
+    computeField.dispose();
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});
+
+test('WebGPUComputeParticles resolves activeCamera view matrix pre-render and skips safely without corrupting state', async () => {
+  const {
+    WebGPUComputeParticles,
+    resolveParticleCameraBasis,
+  } = await import('./environments/WebGPUComputeParticles');
+  const { NullEngine, Scene, TargetCamera, Vector3 } = await import('@babylonjs/core');
+
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  try {
+    // 1. Before scene.render(), scene.getViewMatrix() is undefined and activeCamera is null
+    assert.equal(scene.getViewMatrix(), undefined);
+    const camRight = new Vector3();
+    const camUp = new Vector3();
+    assert.equal(resolveParticleCameraBasis(scene, camRight, camUp), null);
+
+    // 2. Attach TargetCamera without calling scene.render() yet (reproducing pre-render frame 1 state)
+    const camera = new TargetCamera('testCam', new Vector3(0, 5, -10), scene);
+    camera.setTarget(new Vector3(0, 0, 0));
+    scene.activeCamera = camera;
+    assert.equal(scene.getViewMatrix(), undefined, 'scene._viewMatrix stays undefined until transform matrix updates');
+
+    const vp = resolveParticleCameraBasis(scene, camRight, camUp);
+    assert.ok(vp !== null, 'resolveParticleCameraBasis must compute camera view matrix pre-render');
+    assert.ok(scene.getViewMatrix() !== undefined, 'scene.getViewMatrix() must now be synchronized');
+    assert.ok(Math.abs(camRight.x - 1) < 1e-4 && Math.abs(camRight.y) < 1e-4 && Math.abs(camRight.z) < 1e-4, `Expected camRight=(1,0,0), got ${camRight.toString()}`);
+    assert.ok(camUp.y > 0.8 && Math.abs(Vector3.Dot(camRight, camUp)) < 1e-4, `Expected orthogonal camUp, got ${camUp.toString()}`);
+    assert.ok(vp!.m.some((v) => Math.abs(v) > 1e-4), 'Synchronized viewProjection matrix must be non-zero');
+
+    // 3. Verify WebGPUComputeParticles.update skips cleanly without clearing needsInitReset when camera is unavailable
+    const swarm = new WebGPUComputeParticles(scene, 'low', 'forest');
+    const dispatches: Array<{ resetFlag: number; vpSet: boolean }> = [];
+    const swarmInternal = swarm as unknown as {
+      computeShader: { isReady: () => boolean; dispatch: () => void };
+      paramsUbo: { updateFloat4: (name: string, x: number, y: number, z: number, w: number) => void; update: () => void };
+      mat: { setMatrix: (name: string, m: unknown) => void; setVector3: (name: string, v: unknown) => void };
+      needsInitReset: number;
+    };
+
+    let lastResetFlag = -1;
+    let vpSet = false;
+    swarmInternal.computeShader = {
+      isReady: () => true,
+      dispatch: () => {
+        dispatches.push({ resetFlag: lastResetFlag, vpSet });
+      },
+    };
+    swarmInternal.paramsUbo = {
+      updateFloat4: (name, _x, _y, _z, w) => {
+        if (name === 'simDtTime') lastResetFlag = w;
+      },
+      update: () => {},
+    };
+    swarmInternal.mat = {
+      setMatrix: (name) => {
+        if (name === 'viewProjection') vpSet = true;
+      },
+      setVector3: () => {},
+    };
+
+    const wind = { velX: 1, velZ: 0.4, dirX: 0.9, dirZ: 0.4, strength: 0.5, gustFactor: 0.2 };
+
+    // Frame with missing activeCamera: must skip cleanly without clearing needsInitReset or dispatching
+    scene.activeCamera = null;
+    swarm.update(1 / 60, 0.5, wind, new Vector3(1, 2, 3), scene);
+    assert.equal(dispatches.length, 0);
+    assert.equal(swarmInternal.needsInitReset, 1.0, 'Skipping frame must preserve initial reset flag');
+
+    // Frame once camera becomes available: must dispatch with needsInitReset=1.0, then clear to 0.0
+    scene.activeCamera = camera;
+    swarm.update(1 / 60, 0.52, wind, new Vector3(1, 2, 3), scene);
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0].resetFlag, 1.0);
+    assert.equal(vpSet, true);
+    assert.equal(swarmInternal.needsInitReset, 0.0);
+
+    // Subsequent frame dispatches normally with needsInitReset=0.0
+    swarm.update(1 / 60, 0.54, wind, new Vector3(1, 2, 3), scene);
+    assert.equal(dispatches.length, 2);
+    assert.equal(dispatches[1].resetFlag, 0.0);
+  } finally {
+    scene.dispose();
+    engine.dispose();
+  }
+});

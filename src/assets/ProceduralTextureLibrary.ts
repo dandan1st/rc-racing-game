@@ -1046,6 +1046,7 @@ export function createGrass005Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   albedo.name = 'grass005_albedo';
+  albedo.gammaSpace = true;
   albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
   albedo.uScale = uScale;
   albedo.vScale = vScale;
@@ -1059,6 +1060,7 @@ export function createGrass005Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   normal.name = 'grass005_normal';
+  normal.gammaSpace = false;
   normal.wrapU = normal.wrapV = Texture.WRAP_ADDRESSMODE;
   normal.uScale = uScale;
   normal.vScale = vScale;
@@ -1072,6 +1074,7 @@ export function createGrass005Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   roughness.name = 'grass005_roughness';
+  roughness.gammaSpace = false;
   roughness.wrapU = roughness.wrapV = Texture.WRAP_ADDRESSMODE;
   roughness.uScale = uScale;
   roughness.vScale = vScale;
@@ -1085,6 +1088,7 @@ export function createGrass005Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   ao.name = 'grass005_ao';
+  ao.gammaSpace = false;
   ao.wrapU = ao.wrapV = Texture.WRAP_ADDRESSMODE;
   ao.uScale = uScale;
   ao.vScale = vScale;
@@ -1103,6 +1107,7 @@ export function createFoliage001Textures(scene: Scene, isSoftwareGl: boolean): F
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   albedo.name = 'foliage001_albedo';
+  albedo.gammaSpace = true;
   albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
   albedo.anisotropicFilteringLevel = aniso;
 
@@ -1114,6 +1119,7 @@ export function createFoliage001Textures(scene: Scene, isSoftwareGl: boolean): F
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   normal.name = 'foliage001_normal';
+  normal.gammaSpace = false;
   normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
   normal.anisotropicFilteringLevel = aniso;
 
@@ -1125,6 +1131,7 @@ export function createFoliage001Textures(scene: Scene, isSoftwareGl: boolean): F
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   roughness.name = 'foliage001_roughness';
+  roughness.gammaSpace = false;
   roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
   roughness.anisotropicFilteringLevel = aniso;
 
@@ -1136,6 +1143,7 @@ export function createFoliage001Textures(scene: Scene, isSoftwareGl: boolean): F
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   opacity.name = 'foliage001_opacity';
+  opacity.gammaSpace = false;
   opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
   opacity.getAlphaFromRGB = true;
   opacity.anisotropicFilteringLevel = aniso;
@@ -1179,6 +1187,7 @@ export function createBark012Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   albedo.name = 'bark012_albedo';
+  albedo.gammaSpace = true;
   albedo.wrapU = albedo.wrapV = Texture.WRAP_ADDRESSMODE;
   albedo.uScale = uScale;
   albedo.vScale = vScale;
@@ -1192,6 +1201,7 @@ export function createBark012Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   normal.name = 'bark012_normal';
+  normal.gammaSpace = false;
   normal.wrapU = normal.wrapV = Texture.WRAP_ADDRESSMODE;
   normal.uScale = uScale;
   normal.vScale = vScale;
@@ -1205,6 +1215,7 @@ export function createBark012Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   roughness.name = 'bark012_roughness';
+  roughness.gammaSpace = false;
   roughness.wrapU = roughness.wrapV = Texture.WRAP_ADDRESSMODE;
   roughness.uScale = uScale;
   roughness.vScale = vScale;
@@ -1218,6 +1229,7 @@ export function createBark012Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   ao.name = 'bark012_ao';
+  ao.gammaSpace = false;
   ao.wrapU = ao.wrapV = Texture.WRAP_ADDRESSMODE;
   ao.uScale = uScale;
   ao.vScale = vScale;
@@ -1239,6 +1251,7 @@ export function createLeafSet001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   albedo.name = 'leafset001_albedo';
+  albedo.gammaSpace = true;
   albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
   albedo.anisotropicFilteringLevel = aniso;
 
@@ -1250,6 +1263,7 @@ export function createLeafSet001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   normal.name = 'leafset001_normal';
+  normal.gammaSpace = false;
   normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
   normal.anisotropicFilteringLevel = aniso;
 
@@ -1261,6 +1275,7 @@ export function createLeafSet001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   roughness.name = 'leafset001_roughness';
+  roughness.gammaSpace = false;
   roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
   roughness.anisotropicFilteringLevel = aniso;
 
@@ -1272,6 +1287,7 @@ export function createLeafSet001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   opacity.name = 'leafset001_opacity';
+  opacity.gammaSpace = false;
   opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
   opacity.getAlphaFromRGB = true;
   opacity.level = 1.22;
@@ -1293,6 +1309,7 @@ export function createPineNeedles001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   albedo.name = 'pineneedles001_albedo';
+  albedo.gammaSpace = true;
   albedo.wrapU = albedo.wrapV = Texture.CLAMP_ADDRESSMODE;
   albedo.anisotropicFilteringLevel = aniso;
 
@@ -1304,6 +1321,7 @@ export function createPineNeedles001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   normal.name = 'pineneedles001_normal';
+  normal.gammaSpace = false;
   normal.wrapU = normal.wrapV = Texture.CLAMP_ADDRESSMODE;
   normal.anisotropicFilteringLevel = aniso;
 
@@ -1315,6 +1333,7 @@ export function createPineNeedles001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   roughness.name = 'pineneedles001_roughness';
+  roughness.gammaSpace = false;
   roughness.wrapU = roughness.wrapV = Texture.CLAMP_ADDRESSMODE;
   roughness.anisotropicFilteringLevel = aniso;
 
@@ -1326,6 +1345,7 @@ export function createPineNeedles001Textures(
     Texture.TRILINEAR_SAMPLINGMODE,
   );
   opacity.name = 'pineneedles001_opacity';
+  opacity.gammaSpace = false;
   opacity.wrapU = opacity.wrapV = Texture.CLAMP_ADDRESSMODE;
   opacity.getAlphaFromRGB = true;
   // Balanced opacity boost keeps thin conifer needles crisp across mipmaps without expanding white background fringes

@@ -101,61 +101,110 @@ export interface CascadeHydrologySample {
   nearWaterfallAlcove: boolean;
 }
 
+export function createCascadeHydrologyScratch(): CascadeHydrologySample {
+  return {
+    distToStream: Infinity,
+    streamHalfWidth: 4.0,
+    waterY: CASCADE_WATER_LEVEL_Y,
+    flowDirX: 0,
+    flowDirZ: -1,
+    distToPool: Infinity,
+    inPool: false,
+    inStreamChannel: false,
+    waterfallCliffWeight: 0,
+    nearWaterfallAlcove: false,
+  };
+}
+
+interface PrecomputedStreamSeg {
+  ax: number;
+  az: number;
+  vx: number;
+  vz: number;
+  invLenSq: number;
+  dirX: number;
+  dirZ: number;
+  halfWidth: number;
+  waterY: number;
+  streamPhase: number;
+}
+
+const PRECOMPUTED_STREAM_SEGMENTS: PrecomputedStreamSeg[] = (() => {
+  const segs: PrecomputedStreamSeg[] = [];
+  for (let s = 0; s < CASCADE_STREAMS.length; s++) {
+    const stream = CASCADE_STREAMS[s];
+    const pts = stream.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const vx = b.x - a.x;
+      const vz = b.z - a.z;
+      const lenSq = vx * vx + vz * vz;
+      const len = Math.sqrt(lenSq);
+      segs.push({
+        ax: a.x,
+        az: a.z,
+        vx,
+        vz,
+        invLenSq: lenSq > 1e-6 ? 1 / lenSq : 0,
+        dirX: len > 1e-6 ? vx / len : 0,
+        dirZ: len > 1e-6 ? vz / len : -1,
+        halfWidth: stream.halfWidth,
+        waterY: stream.waterY,
+        streamPhase: s * 1.9,
+      });
+    }
+  }
+  return segs;
+})();
+
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-function distToSegmentXZ(
-  px: number,
-  pz: number,
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-): { dist: number; dirX: number; dirZ: number } {
-  const vx = bx - ax;
-  const vz = bz - az;
-  const lenSq = vx * vx + vz * vz;
-  if (lenSq < 1e-6) {
-    return { dist: Math.hypot(px - ax, pz - az), dirX: 0, dirZ: -1 };
-  }
-  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / lenSq));
-  const cx = ax + vx * t;
-  const cz = az + vz * t;
-  const len = Math.sqrt(lenSq);
-  return {
-    dist: Math.hypot(px - cx, pz - cz),
-    dirX: vx / len,
-    dirZ: vz / len,
-  };
-}
-
 /**
- * Pure spatial hydrology query for Cascade Creek.
- * Shared across TerrainGenerator, WaterSystem, GrassSystem, VegetationGenerator, and AudioManager.
+ * Allocation-free Cascade hydrology lookup writing into caller-provided scratch object.
  */
-export function sampleCascadeHydrology(x: number, z: number): CascadeHydrologySample {
+export function sampleCascadeHydrologyInto(
+  x: number,
+  z: number,
+  out: CascadeHydrologySample,
+): CascadeHydrologySample {
   let bestDist = Infinity;
   let bestHalfW = 4.0;
   let bestWaterY = CASCADE_WATER_LEVEL_Y;
   let bestFlowX = 0;
   let bestFlowZ = -1;
 
-  for (let s = 0; s < CASCADE_STREAMS.length; s++) {
-    const stream = CASCADE_STREAMS[s];
-    const pts = stream.points;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const hit = distToSegmentXZ(x, z, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
-      // Slight organic meander offset so channels feel carved by real water
-      const meanderShift = Math.sin(x * 0.14 + z * 0.11 + s * 1.9) * 0.55;
-      const effectiveDist = Math.max(0, hit.dist + meanderShift * 0.35);
-      if (effectiveDist < bestDist) {
-        bestDist = effectiveDist;
-        bestHalfW = stream.halfWidth;
-        bestWaterY = stream.waterY;
-        bestFlowX = hit.dirX;
-        bestFlowZ = hit.dirZ;
-      }
+  const baseTrig = x * 0.14 + z * 0.11;
+  const meander0 = Math.sin(baseTrig) * 0.1925;
+  const meander1 = Math.sin(baseTrig + 1.9) * 0.1925;
+  const meander2 = Math.sin(baseTrig + 3.8) * 0.1925;
+
+  const segs = PRECOMPUTED_STREAM_SEGMENTS;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    const px = x - seg.ax;
+    const pz = z - seg.az;
+    let dist: number;
+    if (seg.invLenSq === 0) {
+      dist = Math.hypot(px, pz);
+    } else {
+      let t = (px * seg.vx + pz * seg.vz) * seg.invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      dist = Math.hypot(px - seg.vx * t, pz - seg.vz * t);
+    }
+    const meanderShift =
+      seg.streamPhase === 0 ? meander0 : seg.streamPhase < 2.5 ? meander1 : meander2;
+    const effectiveDist = dist + meanderShift;
+    const clampedDist = effectiveDist > 0 ? effectiveDist : 0;
+    if (clampedDist < bestDist) {
+      bestDist = clampedDist;
+      bestHalfW = seg.halfWidth;
+      bestWaterY = seg.waterY;
+      bestFlowX = seg.dirX;
+      bestFlowZ = seg.dirZ;
     }
   }
 
@@ -165,29 +214,39 @@ export function sampleCascadeHydrology(x: number, z: number): CascadeHydrologySa
   const inPool = distToPool < CASCADE_WATERFALL.poolRadius;
 
   // Granite waterfall cliff behind crest (28, 156..196) wrapping slightly around north flanks
-  const dxCliff = (x - CASCADE_WATERFALL.crestX) / 24.0;
-  const dzCliff = (z - (CASCADE_WATERFALL.crestZ + 17.0)) / 18.0;
-  const cliffEllip = Math.hypot(dxCliff, dzCliff);
-  const waterfallCliffWeight =
-    z >= CASCADE_WATERFALL.crestZ - 5.0 ? Math.max(0, 1.0 - cliffEllip) : 0;
+  let waterfallCliffWeight = 0;
+  if (z >= CASCADE_WATERFALL.crestZ - 5.0) {
+    const dxCliff = (x - CASCADE_WATERFALL.crestX) / 24.0;
+    const dzCliff = (z - (CASCADE_WATERFALL.crestZ + 17.0)) / 18.0;
+    const cliffEllip = Math.hypot(dxCliff, dzCliff);
+    if (cliffEllip < 1.0) {
+      waterfallCliffWeight = 1.0 - cliffEllip;
+    }
+  }
 
-  const nearWaterfallAlcove =
-    Math.hypot((x - 28) / 28, (z - 150) / 26) < 1.05;
+  const dxAlc = (x - 28) / 28;
+  const dzAlc = (z - 150) / 26;
+  const nearWaterfallAlcove = dxAlc * dxAlc + dzAlc * dzAlc < 1.05 * 1.05;
 
-  const inStreamChannel = bestDist < bestHalfW + 1.8 || inPool;
+  out.distToStream = bestDist;
+  out.streamHalfWidth = bestHalfW;
+  out.waterY = bestWaterY;
+  out.flowDirX = bestFlowX;
+  out.flowDirZ = bestFlowZ;
+  out.distToPool = distToPool;
+  out.inPool = inPool;
+  out.inStreamChannel = bestDist < bestHalfW + 1.8 || inPool;
+  out.waterfallCliffWeight = waterfallCliffWeight;
+  out.nearWaterfallAlcove = nearWaterfallAlcove;
+  return out;
+}
 
-  return {
-    distToStream: bestDist,
-    streamHalfWidth: bestHalfW,
-    waterY: bestWaterY,
-    flowDirX: bestFlowX,
-    flowDirZ: bestFlowZ,
-    distToPool,
-    inPool,
-    inStreamChannel,
-    waterfallCliffWeight,
-    nearWaterfallAlcove,
-  };
+/**
+ * Pure spatial hydrology query for Cascade Creek.
+ * Shared across TerrainGenerator, WaterSystem, GrassSystem, VegetationGenerator, and AudioManager.
+ */
+export function sampleCascadeHydrology(x: number, z: number): CascadeHydrologySample {
+  return sampleCascadeHydrologyInto(x, z, createCascadeHydrologyScratch());
 }
 
 /**
@@ -201,8 +260,9 @@ export function evaluateCascadeSurroundingTerrain(
   absLat: number,
   halfWidth: number,
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  precomputedHydro?: CascadeHydrologySample,
 ): number {
-  const hydro = sampleCascadeHydrology(x, z);
+  const hydro = precomputedHydro ?? sampleCascadeHydrology(x, z);
 
   // Rolling woodland terrain noise
   const hillNoise =

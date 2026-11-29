@@ -548,22 +548,74 @@ export function createFallenLogPrototype(
   tessellation = 8,
 ): Mesh {
   const rand = createSeededRandom(seed);
-  const sx = (rand() - 0.5) * 0.08;
-  const sz = (rand() - 0.5) * 0.08;
-  const mesh = buildTaperedBarkBranch(
-    name,
-    [
-      new Vector3(0, -2.5, 0),
-      new Vector3(0.08 + sx, -0.8, 0.04 + sz),
-      new Vector3(-0.04 - sx, 0.8, -0.05),
-      new Vector3(0.05, 2.4, 0.02 + sz),
-    ],
-    [0.34, 0.3, 0.27, 0.22],
-    tessellation,
-    scene,
+  const parts: Mesh[] = [];
+  const sx = (rand() - 0.5) * 0.12;
+  const sz = (rand() - 0.5) * 0.12;
+  const bendX = (rand() - 0.5) * 0.14;
+  const bendZ = (rand() - 0.5) * 0.14;
+
+  const trunkPts = [
+    new Vector3(0, -2.5, 0),
+    new Vector3(0.06 + sx * 0.4, -1.5, 0.03 + sz * 0.4),
+    new Vector3(0.09 + bendX, -0.5, 0.05 + bendZ),
+    new Vector3(-0.02 + bendX * 0.5, 0.55, -0.04 + sz * 0.5),
+    new Vector3(-0.06 - sx * 0.6, 1.55, -0.06),
+    new Vector3(0.04 + sx, 2.48, 0.03 + sz),
+  ];
+  parts.push(
+    buildTaperedBarkBranch(
+      `${name}_trunk`,
+      trunkPts,
+      [0.40, 0.33, 0.29, 0.27, 0.24, 0.19],
+      tessellation,
+      scene,
+      0.30,
+      0.04,
+      {
+        seed,
+        fluteStrength: 0.12,
+        twistRate: 0.52,
+        aoBase: 0.52,
+        aoTip: 0.88,
+      },
+    ),
   );
-  mesh.isVisible = false;
-  return mesh;
+
+  // Two broken weathered branch stubs sticking naturally out of the fallen trunk
+  for (let s = 0; s < 2; s++) {
+    const idx = s === 0 ? 2 : 4;
+    const base = trunkPts[idx];
+    const ang = (s === 0 ? 0.6 : -1.1) + (rand() - 0.5) * 0.6;
+    const dx = Math.cos(ang);
+    const dz = Math.sin(ang);
+    const len = 0.52 + rand() * 0.34;
+    parts.push(
+      buildTaperedBarkBranch(
+        `${name}_stub_${s}`,
+        [
+          base.clone(),
+          new Vector3(base.x + dx * len * 0.55, base.y + 0.12, base.z + dz * len * 0.55),
+          new Vector3(base.x + dx * len, base.y + 0.24, base.z + dz * len),
+        ],
+        [0.10, 0.065, 0.028],
+        Math.max(4, tessellation - 3),
+        scene,
+        0,
+        0.04,
+        {
+          seed: seed + 31 + s * 17,
+          collarFlare: 0.32,
+          fluteStrength: 0.08,
+          aoBase: 0.54,
+        },
+      ),
+    );
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+  merged.name = name;
+  merged.isVisible = false;
+  return merged;
 }
 
 export function createExposedRootPrototype(
@@ -573,21 +625,72 @@ export function createExposedRootPrototype(
   tessellation = 7,
 ): Mesh {
   const rand = createSeededRandom(seed);
-  const sx = (rand() - 0.5) * 0.06;
-  const mesh = buildTaperedBarkBranch(
-    name,
-    [
-      new Vector3(0, 0, 0),
-      new Vector3(0.12 + sx, 0.65, 0.06),
-      new Vector3(0.02, 1.35, -0.08),
-      new Vector3(-0.05 + sx, 1.95, 0.03),
-    ],
-    [0.19, 0.14, 0.09, 0.04],
-    tessellation,
-    scene,
+  const parts: Mesh[] = [];
+  const sx = (rand() - 0.5) * 0.09;
+  const sz = (rand() - 0.5) * 0.09;
+
+  // Keep primary axis oriented along +Y (y = 0..2.05) to match caller yaw/roll placement
+  const p0 = new Vector3(0, 0, 0);
+  const p1 = new Vector3(0.11 + sx * 0.6, 0.45, 0.07 + sz * 0.4);
+  const p2 = new Vector3(0.05 + sx, 0.95, -0.08 + sz);
+  const p3 = new Vector3(-0.07, 1.48, -0.03);
+  const p4 = new Vector3(-0.03 + sx * 0.5, 2.02, 0.05);
+
+  parts.push(
+    buildTaperedBarkBranch(
+      `${name}_main`,
+      [p0, p1, p2, p3, p4],
+      [0.23, 0.17, 0.125, 0.078, 0.03],
+      tessellation,
+      scene,
+      0.36,
+      0.04,
+      {
+        seed,
+        fluteStrength: 0.14,
+        twistRate: 0.65,
+        aoBase: 0.46,
+        aoTip: 0.80,
+      },
+    ),
   );
-  mesh.isVisible = false;
-  return mesh;
+
+  // Secondary bifurcating rootlet forks splitting around y = 0.55 and y = 1.15
+  const forkSpecs = [
+    { origin: Vector3.Lerp(p1, p2, 0.25), dx: 0.26, dy: 0.55, dz: 0.18, r0: 0.082 },
+    { origin: Vector3.Lerp(p2, p3, 0.38), dx: -0.22, dy: 0.48, dz: -0.16, r0: 0.056 },
+  ];
+  for (let f = 0; f < forkSpecs.length; f++) {
+    const spec = forkSpecs[f];
+    const jx = (rand() - 0.5) * 0.06;
+    const jz = (rand() - 0.5) * 0.06;
+    parts.push(
+      buildTaperedBarkBranch(
+        `${name}_rootlet_${f}`,
+        [
+          spec.origin,
+          new Vector3(spec.origin.x + (spec.dx + jx) * 0.55, spec.origin.y + spec.dy * 0.55, spec.origin.z + (spec.dz + jz) * 0.55),
+          new Vector3(spec.origin.x + spec.dx + jx, spec.origin.y + spec.dy, spec.origin.z + spec.dz + jz),
+        ],
+        [spec.r0, spec.r0 * 0.58, 0.018],
+        Math.max(4, tessellation - 2),
+        scene,
+        0,
+        0.04,
+        {
+          seed: seed + 41 + f * 23,
+          collarFlare: 0.28,
+          fluteStrength: 0.10,
+          aoBase: 0.48,
+        },
+      ),
+    );
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+  merged.name = name;
+  merged.isVisible = false;
+  return merged;
 }
 
 export function createBrokenBranchPrototype(
@@ -601,26 +704,46 @@ export function createBrokenBranchPrototype(
     `${name}_main`,
     [
       new Vector3(0, -0.9, 0),
-      new Vector3(0.05, -0.2, 0.04),
-      new Vector3(-0.03, 0.5, -0.02),
-      new Vector3(0.02, 1.15, 0.04),
+      new Vector3(0.06, -0.2, 0.04),
+      new Vector3(-0.04, 0.5, -0.03),
+      new Vector3(0.03, 1.18, 0.05),
     ],
-    [0.11, 0.09, 0.07, 0.035],
+    [0.12, 0.095, 0.068, 0.032],
     tessellation,
     scene,
+    0,
+    0.04,
+    { seed, fluteStrength: 0.10, aoBase: 0.52 },
   );
   const fork = buildTaperedBarkBranch(
     `${name}_fork`,
     [
-      new Vector3(0.02, 0.1, 0),
+      new Vector3(0.02, 0.08, 0),
       new Vector3(0.24 + (rand() - 0.5) * 0.08, 0.55, 0.14),
-      new Vector3(0.42, 0.92, 0.22),
+      new Vector3(0.42, 0.94, 0.22),
     ],
-    [0.06, 0.045, 0.02],
-    Math.max(5, tessellation - 1),
+    [0.062, 0.044, 0.018],
+    Math.max(4, tessellation - 1),
     scene,
+    0,
+    0.04,
+    { seed: seed + 17, collarFlare: 0.30, fluteStrength: 0.08, aoBase: 0.55 },
   );
-  const merged = Mesh.MergeMeshes([main, fork], true, true, undefined, false, false)!;
+  const twig = buildTaperedBarkBranch(
+    `${name}_twig`,
+    [
+      new Vector3(-0.02, 0.42, -0.01),
+      new Vector3(-0.18 + (rand() - 0.5) * 0.05, 0.72, -0.14),
+      new Vector3(-0.30, 0.96, -0.22),
+    ],
+    [0.04, 0.026, 0.012],
+    4,
+    scene,
+    0,
+    0.04,
+    { seed: seed + 43, collarFlare: 0.28, aoBase: 0.58 },
+  );
+  const merged = Mesh.MergeMeshes([main, fork, twig], true, true, undefined, false, false)!;
   merged.name = name;
   merged.isVisible = false;
   return merged;

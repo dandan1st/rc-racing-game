@@ -11,6 +11,7 @@ import {
 } from '../environments/CloudShadowPlugin';
 import {
   VegetationWindPlugin,
+  type WindPartMode,
   type WindUniformState,
 } from '../environments/VegetationWindPlugin';
 import {
@@ -68,6 +69,8 @@ export interface PBRMaterialCreateOptions {
     swayAmplitude: number;
     heightOrigin: number;
     flutterFreq: number;
+    partMode?: WindPartMode;
+    simplified?: boolean;
   };
   variant?: string;
   quality?: GraphicsQuality;
@@ -94,6 +97,8 @@ export interface MaterialPresetOptions {
     swayAmplitude: number;
     heightOrigin: number;
     flutterFreq: number;
+    partMode?: WindPartMode;
+    simplified?: boolean;
   };
   pinned?: boolean;
   tintSig?: string;

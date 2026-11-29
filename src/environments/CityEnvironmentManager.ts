@@ -10,10 +10,13 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
-import { GeneratedTrack } from '../tracks/TrackGenerator';
+import {
+  createClosestSampleScratch,
+  GeneratedTrack,
+} from '../tracks/TrackGenerator';
 import { buildTrackVisuals, BuiltTrackVisuals } from '../tracks/TrackMeshBuilder';
 import { EnvironmentEffects } from './EnvironmentEffects';
-import type { ActiveEnvironment } from './EnvironmentManager';
+import type { ActiveEnvironment, EnvironmentBuildProfile } from './EnvironmentManager';
 import { createSharedEnvironmentRig } from './SharedEnvironmentRig';
 import { buildParkTreesAndShrubs } from './VegetationGenerator';
 import type { GraphicsQuality, ObstacleCollider, TrackSample } from '../types/game';
@@ -41,6 +44,7 @@ export class CityEnvironmentManager {
     isSoftwareGl: boolean,
     quality: GraphicsQuality,
   ): { env: ActiveEnvironment; shadowGenerator: ShadowGenerator | null } {
+    const tInitStart = performance.now();
     const root = new TransformNode('cityEnvironmentRoot', scene);
     const meshes: Mesh[] = [];
     const colliders: ObstacleCollider[] = [];
@@ -56,6 +60,7 @@ export class CityEnvironmentManager {
       isSoftwareGl,
     });
     const shadowGenerator = rig.shadowGenerator;
+    const tTerrainStart = performance.now();
 
     const minX = -190;
     const maxX = 220;
@@ -63,10 +68,16 @@ export class CityEnvironmentManager {
     const maxZ = 250;
     const seg = 108;
 
-    const positions: number[] = [];
-    const indices: number[] = [];
-    const uvs: number[] = [];
-    const colors: number[] = [];
+    const vertCount = (seg + 1) * (seg + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const indices = new Uint32Array(seg * seg * 6);
+    const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 4);
+    const closestScratch = createClosestSampleScratch();
+
+    let pIdx = 0;
+    let uvIdx = 0;
+    let cIdx = 0;
 
     for (let iz = 0; iz <= seg; iz++) {
       const vz = iz / seg;
@@ -75,13 +86,16 @@ export class CityEnvironmentManager {
         const vx = ix / seg;
         const x = minX + (maxX - minX) * vx;
 
-        const closest = track.findClosestSample(x, z);
+        const closest = track.findClosestSampleInto(x, z, closestScratch);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
         const y = evaluateCityGroundHeight(closest.sample, absLat, halfW);
 
-        positions.push(x, y, z);
-        uvs.push(vx * 54, vz * 54);
+        positions[pIdx++] = x;
+        positions[pIdx++] = y;
+        positions[pIdx++] = z;
+        uvs[uvIdx++] = vx * 54;
+        uvs[uvIdx++] = vz * 54;
 
         let r = 0.52;
         let g = 0.54;
@@ -91,23 +105,31 @@ export class CityEnvironmentManager {
           g = 0.26;
           b = 0.29;
         }
-        colors.push(r, g, b, 1.0);
+        colors[cIdx++] = r;
+        colors[cIdx++] = g;
+        colors[cIdx++] = b;
+        colors[cIdx++] = 1.0;
       }
     }
 
     const stride = seg + 1;
+    let iIdx = 0;
     for (let iz = 0; iz < seg; iz++) {
       for (let ix = 0; ix < seg; ix++) {
         const i0 = iz * stride + ix;
         const i1 = i0 + 1;
         const i2 = i0 + stride;
         const i3 = i2 + 1;
-        indices.push(i0, i1, i2);
-        indices.push(i1, i3, i2);
+        indices[iIdx++] = i0;
+        indices[iIdx++] = i1;
+        indices[iIdx++] = i2;
+        indices[iIdx++] = i1;
+        indices[iIdx++] = i3;
+        indices[iIdx++] = i2;
       }
     }
 
-    const normals: number[] = [];
+    const normals = new Float32Array(vertCount * 3);
     VertexData.ComputeNormals(positions, indices, normals);
 
     const cityGround = new Mesh('cityGround', scene);
@@ -180,6 +202,10 @@ export class CityEnvironmentManager {
     const gridMinZ = Math.floor((track.bounds.minZ - 96) / 34) * 34;
     const gridMaxZ = Math.ceil((track.bounds.maxZ + 96) / 34) * 34;
 
+    const tmpScale = new Vector3();
+    const tmpPos = new Vector3();
+    const tmpQuat = new Quaternion();
+
     let bIdx = 0;
     for (let gx = gridMinX; gx <= gridMaxX; gx += 34) {
       for (let gz = gridMinZ; gz <= gridMaxZ; gz += 34) {
@@ -189,7 +215,7 @@ export class CityEnvironmentManager {
           gx > track.bounds.maxX + 18 ||
           gz < track.bounds.minZ - 18 ||
           gz > track.bounds.maxZ + 18;
-        const closest = track.findClosestSample(gx, gz);
+        const closest = track.findClosestSampleInto(gx, gz, closestScratch);
         const absLat = Math.abs(closest.lateralOffset);
         const halfW = closest.sample.width * 0.5;
         if (absLat < halfW + 19.0) continue;
@@ -204,23 +230,32 @@ export class CityEnvironmentManager {
         const sx = 0.9 + (bIdx % 3) * 0.24;
         const sz = 0.9 + ((bIdx + 1) % 3) * 0.24;
         const rotY = (bIdx % 2) * (Math.PI * 0.5);
-        const qRot = Quaternion.RotationYawPitchRoll(rotY, 0, 0);
+        Quaternion.RotationYawPitchRollToRef(rotY, 0, 0, tmpQuat);
 
-        podiumMats.push(Matrix.Compose(new Vector3(sx, 1, sz), qRot, new Vector3(bx, 2.75, bz)));
-        towerMats.push(Matrix.Compose(new Vector3(sx, bH / 42, sz), qRot, new Vector3(bx, bH * 0.5, bz)));
-        crownMats.push(
-          Matrix.Compose(
-            new Vector3(sx * 0.88, 0.7 + (bIdx % 2) * 0.5, sz * 0.88),
-            qRot,
-            new Vector3(bx, bH + 3.0, bz),
-          ),
-        );
+        const pm = new Matrix();
+        tmpScale.set(sx, 1, sz);
+        tmpPos.set(bx, 2.75, bz);
+        Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, pm);
+        podiumMats.push(pm);
+
+        const tm = new Matrix();
+        tmpScale.set(sx, bH / 42, sz);
+        tmpPos.set(bx, bH * 0.5, bz);
+        Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, tm);
+        towerMats.push(tm);
+
+        const cm = new Matrix();
+        tmpScale.set(sx * 0.88, 0.7 + (bIdx % 2) * 0.5, sz * 0.88);
+        tmpPos.set(bx, bH + 3.0, bz);
+        Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, cm);
+        crownMats.push(cm);
         bIdx++;
       }
     }
 
     const poleMats: Matrix[] = [];
     const bulbMats: Matrix[] = [];
+    tmpScale.set(1, 1, 1);
     for (let i = 10; i < track.samples.length; i += 24) {
       const s = track.samples[i];
       if (s.isBridge || s.isRamp) continue;
@@ -234,13 +269,11 @@ export class CityEnvironmentManager {
       const yaw = Math.atan2(s.tangent.x, s.tangent.z);
 
       poleMats.push(Matrix.Translation(lx, ly + 2.6, lz));
-      bulbMats.push(
-        Matrix.Compose(
-          Vector3.One(),
-          Quaternion.RotationYawPitchRoll(yaw + Math.PI * 0.5, 0, 0),
-          new Vector3(lx - s.flatRight.x * side * 0.38, ly + 5.15, lz - s.flatRight.z * side * 0.38),
-        ),
-      );
+      const bm = new Matrix();
+      Quaternion.RotationYawPitchRollToRef(yaw + Math.PI * 0.5, 0, 0, tmpQuat);
+      tmpPos.set(lx - s.flatRight.x * side * 0.38, ly + 5.15, lz - s.flatRight.z * side * 0.38);
+      Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, bm);
+      bulbMats.push(bm);
     }
 
     const addBatch = (
@@ -263,7 +296,9 @@ export class CityEnvironmentManager {
     addBatch('struct:cityCrown', 'cityCrowns_batch', podiumMat, crownMats, false);
     addBatch('struct:cityLampPole', 'cityLampPoles_batch', lampMetalMat, poleMats, false);
     addBatch('struct:cityLampBulb', 'cityLampBulbs_batch', lampGlowMat, bulbMats, false);
+    const terrainMs = performance.now() - tTerrainStart;
 
+    const tVegStart = performance.now();
     const parkFoliage = buildParkTreesAndShrubs(
       track,
       scene,
@@ -285,8 +320,10 @@ export class CityEnvironmentManager {
           evaluateCityGroundHeight(closestSample, absLat, halfW),
       },
     );
+    const vegetationGenerationMs = parkFoliage.buildDurationMs ?? (performance.now() - tVegStart);
     colliders.push(...parkFoliage.colliders);
 
+    const tTrackMeshStart = performance.now();
     const trackVisuals: BuiltTrackVisuals = buildTrackVisuals(
       track,
       scene,
@@ -295,6 +332,8 @@ export class CityEnvironmentManager {
       renderQuality,
       sharedCloudShadow,
     );
+    const trackMeshMs = performance.now() - tTrackMeshStart;
+
     const effects = new EnvironmentEffects(
       track,
       scene,
@@ -308,11 +347,32 @@ export class CityEnvironmentManager {
       sharedCloudShadow,
     );
 
+    const profile: EnvironmentBuildProfile = {
+      environmentId: 'city',
+      quality: renderQuality,
+      trackGenerationMs: track.generationStats.trackMs,
+      trackSpatialIndexMs: track.generationStats.spatialIndexMs,
+      terrainMs,
+      trackMeshMs,
+      vegetationGenerationMs,
+      grassPlacementMs: effects.grass.placementDurationMs,
+      grassMeshBuildMs: effects.grass.meshBuildDurationMs,
+      waterMs: effects.water.buildDurationMs,
+      effectsMs: effects.buildDurationMs,
+      totalEnvironmentInitMs: performance.now() - tInitStart,
+      treeCount: parkFoliage.treeCount,
+      treeLodStats: parkFoliage.getLodStats(),
+    };
+
     const env: ActiveEnvironment = {
       colliders,
       startLights: trackVisuals.startLights,
       effects,
+      profile,
       update: (dt, elapsedSec, focusPos, cameraPos, vehicles) => {
+        if (parkFoliage.update(cameraPos)) {
+          profile.treeLodStats = parkFoliage.getLodStats();
+        }
         const res = effects.update(dt, elapsedSec, focusPos, cameraPos, vehicles);
         rig.update(focusPos, res.cloudShadow);
         return { wind: res.wind, splashes: res.splashes };

@@ -6,7 +6,10 @@ import type {
   TrackSample,
   Vec3,
 } from '../types/game';
-import { evaluateCascadeSurroundingTerrain } from '../environments/CascadeHydrology';
+import {
+  type CascadeHydrologySample,
+  evaluateCascadeSurroundingTerrain,
+} from '../environments/CascadeHydrology';
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
@@ -38,6 +41,59 @@ function cross(a: Vec3, b: Vec3): Vec3 {
   };
 }
 
+export interface ClosestTrackSampleResult {
+  sample: TrackSample;
+  sampleIndex: number;
+  lateralOffset: number;
+  distSqXZ: number;
+}
+
+export function createTrackSampleScratch(): TrackSample {
+  return {
+    distance: 0,
+    t: 0,
+    position: { x: 0, y: 0, z: 0 },
+    tangent: { x: 0, y: 0, z: 1 },
+    right: { x: 1, y: 0, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+    flatRight: { x: 1, y: 0, z: 0 },
+    width: 8,
+    bankAngle: 0,
+    curvature: 0,
+    slope: 0,
+    surface: 'dirt',
+    isBridge: false,
+    isRamp: false,
+    hasWalls: false,
+  };
+}
+
+export function createClosestSampleScratch(): ClosestTrackSampleResult {
+  return {
+    sample: createTrackSampleScratch(),
+    sampleIndex: 0,
+    lateralOffset: 0,
+    distSqXZ: 0,
+  };
+}
+
+function normalizeInto(ax: number, ay: number, az: number, bx: number, by: number, bz: number, alpha: number, out: Vec3): void {
+  const vx = ax + (bx - ax) * alpha;
+  const vy = ay + (by - ay) * alpha;
+  const vz = az + (bz - az) * alpha;
+  const len = Math.hypot(vx, vy, vz);
+  if (len < 1e-6) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 1;
+  } else {
+    const inv = 1 / len;
+    out.x = vx * inv;
+    out.y = vy * inv;
+    out.z = vz * inv;
+  }
+}
+
 export class GeneratedTrack {
   public readonly definition: TrackDefinition;
   public readonly samples: TrackSample[];
@@ -45,10 +101,23 @@ export class GeneratedTrack {
   public readonly puddles: PuddleZone[];
   public readonly checkpoints: TrackSample[];
   public readonly bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  public readonly generationStats: { trackMs: number; spatialIndexMs: number };
 
   private readonly sampleCount: number;
+  private readonly posX: Float64Array;
+  private readonly posY: Float64Array;
+  private readonly posZ: Float64Array;
+  private readonly gridMinX: number;
+  private readonly gridMinZ: number;
+  private readonly cellSize: number;
+  private readonly invCellSize: number;
+  private readonly gridCols: number;
+  private readonly gridRows: number;
+  private readonly cellOffsets: Int32Array;
+  private readonly cellIndices: Int32Array;
 
   constructor(definition: TrackDefinition, samplesPerSegment = 24) {
+    const trackStartMs = performance.now();
     this.definition = definition;
     this.puddles = definition.puddles;
     const pts = definition.controlPoints;
@@ -165,6 +234,10 @@ export class GeneratedTrack {
     let minZ = Infinity;
     let maxZ = -Infinity;
 
+    this.posX = new Float64Array(this.sampleCount);
+    this.posY = new Float64Array(this.sampleCount);
+    this.posZ = new Float64Array(this.sampleCount);
+
     this.samples = uniformRaw.map((rp, i) => {
       const prev = uniformRaw[(i - 1 + this.sampleCount) % this.sampleCount];
       const next = uniformRaw[(i + 1) % this.sampleCount];
@@ -199,6 +272,10 @@ export class GeneratedTrack {
       const curvature = dYaw / segDist;
       const slope = (next.pos.y - prev.pos.y) / segDist;
 
+      this.posX[i] = rp.pos.x;
+      this.posY[i] = rp.pos.y;
+      this.posZ[i] = rp.pos.z;
+
       minX = Math.min(minX, rp.pos.x);
       maxX = Math.max(maxX, rp.pos.x);
       minZ = Math.min(minZ, rp.pos.z);
@@ -225,6 +302,41 @@ export class GeneratedTrack {
 
     this.bounds = { minX, maxX, minZ, maxZ };
 
+    // 3b. Build 2D CSR spatial grid index over X/Z track coordinates for O(1) closest-sample queries
+    const spatialStartMs = performance.now();
+    this.cellSize = 12.0;
+    this.invCellSize = 1.0 / this.cellSize;
+    this.gridMinX = minX;
+    this.gridMinZ = minZ;
+    this.gridCols = Math.max(1, Math.floor((maxX - minX) * this.invCellSize) + 1);
+    this.gridRows = Math.max(1, Math.floor((maxZ - minZ) * this.invCellSize) + 1);
+    const totalCells = this.gridCols * this.gridRows;
+
+    const counts = new Int32Array(totalCells);
+    const sampleCells = new Int32Array(this.sampleCount);
+    for (let i = 0; i < this.sampleCount; i++) {
+      const gx = Math.min(this.gridCols - 1, Math.max(0, Math.floor((this.posX[i] - this.gridMinX) * this.invCellSize)));
+      const gz = Math.min(this.gridRows - 1, Math.max(0, Math.floor((this.posZ[i] - this.gridMinZ) * this.invCellSize)));
+      const cellId = gz * this.gridCols + gx;
+      sampleCells[i] = cellId;
+      counts[cellId]++;
+    }
+
+    this.cellOffsets = new Int32Array(totalCells + 1);
+    for (let c = 0; c < totalCells; c++) {
+      this.cellOffsets[c + 1] = this.cellOffsets[c] + counts[c];
+    }
+
+    counts.fill(0);
+    this.cellIndices = new Int32Array(this.sampleCount);
+    for (let i = 0; i < this.sampleCount; i++) {
+      const cellId = sampleCells[i];
+      const dst = this.cellOffsets[cellId] + counts[cellId];
+      counts[cellId]++;
+      this.cellIndices[dst] = i;
+    }
+    const spatialIndexMs = performance.now() - spatialStartMs;
+
     // 4. Generate evenly spaced checkpoints (index 0 is at finish/start line, then 1..N-1)
     this.checkpoints = [];
     const cpCount = Math.max(4, definition.checkpointCount);
@@ -232,6 +344,11 @@ export class GeneratedTrack {
       const dist = (c / cpCount) * this.totalLength;
       this.checkpoints.push(this.sampleAtDistance(dist));
     }
+
+    this.generationStats = {
+      trackMs: performance.now() - trackStartMs,
+      spatialIndexMs,
+    };
   }
 
   public wrapDistance(distance: number): number {
@@ -240,7 +357,7 @@ export class GeneratedTrack {
     return d;
   }
 
-  public sampleAtDistance(distance: number): TrackSample {
+  public sampleAtDistanceInto(distance: number, out: TrackSample): TrackSample {
     const d = this.wrapDistance(distance);
     const exactIdx = (d / this.totalLength) * this.sampleCount;
     const i0 = Math.floor(exactIdx) % this.sampleCount;
@@ -250,118 +367,260 @@ export class GeneratedTrack {
     const a = this.samples[i0];
     const b = this.samples[i1];
 
-    return {
-      distance: d,
-      t: d / this.totalLength,
-      position: {
-        x: lerp(a.position.x, b.position.x, alpha),
-        y: lerp(a.position.y, b.position.y, alpha),
-        z: lerp(a.position.z, b.position.z, alpha),
-      },
-      tangent: normalizeVec3({
-        x: lerp(a.tangent.x, b.tangent.x, alpha),
-        y: lerp(a.tangent.y, b.tangent.y, alpha),
-        z: lerp(a.tangent.z, b.tangent.z, alpha),
-      }),
-      right: normalizeVec3({
-        x: lerp(a.right.x, b.right.x, alpha),
-        y: lerp(a.right.y, b.right.y, alpha),
-        z: lerp(a.right.z, b.right.z, alpha),
-      }),
-      up: normalizeVec3({
-        x: lerp(a.up.x, b.up.x, alpha),
-        y: lerp(a.up.y, b.up.y, alpha),
-        z: lerp(a.up.z, b.up.z, alpha),
-      }),
-      flatRight: normalizeVec3({
-        x: lerp(a.flatRight.x, b.flatRight.x, alpha),
-        y: lerp(a.flatRight.y, b.flatRight.y, alpha),
-        z: lerp(a.flatRight.z, b.flatRight.z, alpha),
-      }),
-      width: lerp(a.width, b.width, alpha),
-      bankAngle: lerp(a.bankAngle, b.bankAngle, alpha),
-      curvature: lerp(a.curvature, b.curvature, alpha),
-      slope: lerp(a.slope, b.slope, alpha),
-      surface: alpha < 0.5 ? a.surface : b.surface,
-      isBridge: alpha < 0.5 ? a.isBridge : b.isBridge,
-      isRamp: alpha < 0.5 ? a.isRamp : b.isRamp,
-      hasWalls: alpha < 0.5 ? a.hasWalls : b.hasWalls,
-    };
+    out.distance = d;
+    out.t = d / this.totalLength;
+    out.position.x = a.position.x + (b.position.x - a.position.x) * alpha;
+    out.position.y = a.position.y + (b.position.y - a.position.y) * alpha;
+    out.position.z = a.position.z + (b.position.z - a.position.z) * alpha;
+
+    normalizeInto(a.tangent.x, a.tangent.y, a.tangent.z, b.tangent.x, b.tangent.y, b.tangent.z, alpha, out.tangent);
+    normalizeInto(a.right.x, a.right.y, a.right.z, b.right.x, b.right.y, b.right.z, alpha, out.right);
+    normalizeInto(a.up.x, a.up.y, a.up.z, b.up.x, b.up.y, b.up.z, alpha, out.up);
+    normalizeInto(a.flatRight.x, a.flatRight.y, a.flatRight.z, b.flatRight.x, b.flatRight.y, b.flatRight.z, alpha, out.flatRight);
+
+    out.width = a.width + (b.width - a.width) * alpha;
+    out.bankAngle = a.bankAngle + (b.bankAngle - a.bankAngle) * alpha;
+    out.curvature = a.curvature + (b.curvature - a.curvature) * alpha;
+    out.slope = a.slope + (b.slope - a.slope) * alpha;
+    out.surface = alpha < 0.5 ? a.surface : b.surface;
+    out.isBridge = alpha < 0.5 ? a.isBridge : b.isBridge;
+    out.isRamp = alpha < 0.5 ? a.isRamp : b.isRamp;
+    out.hasWalls = alpha < 0.5 ? a.hasWalls : b.hasWalls;
+    return out;
+  }
+
+  public sampleAtDistance(distance: number): TrackSample {
+    const out = createTrackSampleScratch();
+    return this.sampleAtDistanceInto(distance, out);
+  }
+
+  private findBestSampleIndex(
+    x: number,
+    z: number,
+    hintDistance?: number,
+    yHint?: number,
+  ): number {
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    const pxArr = this.posX;
+    const pyArr = this.posY;
+    const pzArr = this.posZ;
+    const count = this.sampleCount;
+
+    if (hintDistance !== undefined) {
+      const centerIdx =
+        Math.floor((this.wrapDistance(hintDistance) / this.totalLength) * count) % count;
+      const windowRadius = 35;
+      for (let offset = -windowRadius; offset <= windowRadius; offset++) {
+        const idx = (centerIdx + offset + count) % count;
+        const dx = x - pxArr[idx];
+        const dz = z - pzArr[idx];
+        let score = dx * dx + dz * dz;
+        if (yHint !== undefined) {
+          const dy = yHint - pyArr[idx];
+          score += dy * dy * 0.35;
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      }
+      if (bestScore <= 26 * 26) {
+        return bestIdx;
+      }
+    }
+
+    // Spatial grid acceleration (exact search over relevant X/Z cells)
+    const cx = Math.floor((x - this.gridMinX) * this.invCellSize);
+    const cz = Math.floor((z - this.gridMinZ) * this.invCellSize);
+    const cols = this.gridCols;
+    const rows = this.gridRows;
+    const offsets = this.cellOffsets;
+    const indices = this.cellIndices;
+
+    const cMinX = Math.max(0, cx - 1);
+    const cMaxX = Math.min(cols - 1, cx + 1);
+    const cMinZ = Math.max(0, cz - 1);
+    const cMaxZ = Math.min(rows - 1, cz + 1);
+
+    for (let gz = cMinZ; gz <= cMaxZ; gz++) {
+      const rowBase = gz * cols;
+      for (let gx = cMinX; gx <= cMaxX; gx++) {
+        const cellId = rowBase + gx;
+        const start = offsets[cellId];
+        const end = offsets[cellId + 1];
+        for (let k = start; k < end; k++) {
+          const idx = indices[k];
+          const dx = x - pxArr[idx];
+          const dz = z - pzArr[idx];
+          let score = dx * dx + dz * dz;
+          if (yHint !== undefined) {
+            const dy = yHint - pyArr[idx];
+            score += dy * dy * 0.35;
+          }
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        }
+      }
+    }
+
+    // Fallback coarse seed if the local 3x3 cell neighborhood was empty
+    if (bestScore === Infinity) {
+      const stride = Math.max(1, Math.floor(count / 48));
+      for (let i = 0; i < count; i += stride) {
+        const dx = x - pxArr[i];
+        const dz = z - pzArr[i];
+        let score = dx * dx + dz * dz;
+        if (yHint !== undefined) {
+          const dy = yHint - pyArr[i];
+          score += dy * dy * 0.35;
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+    }
+
+    // Check any remaining cells that intersect the exact conservative search circle of radius sqrt(bestScore)
+    let r = Math.sqrt(bestScore);
+    let rMinX = Math.max(0, Math.floor((x - r - this.gridMinX) * this.invCellSize));
+    let rMaxX = Math.min(cols - 1, Math.floor((x + r - this.gridMinX) * this.invCellSize));
+    let rMinZ = Math.max(0, Math.floor((z - r - this.gridMinZ) * this.invCellSize));
+    let rMaxZ = Math.min(rows - 1, Math.floor((z + r - this.gridMinZ) * this.invCellSize));
+
+    if (rMinX < cMinX || rMaxX > cMaxX || rMinZ < cMinZ || rMaxZ > cMaxZ) {
+      const cSize = this.cellSize;
+      for (let gz = rMinZ; gz <= rMaxZ; gz++) {
+        const cellZ0 = this.gridMinZ + gz * cSize;
+        const cellZ1 = cellZ0 + cSize;
+        const dzCell = z < cellZ0 ? cellZ0 - z : z > cellZ1 ? z - cellZ1 : 0;
+        const dzCellSq = dzCell * dzCell;
+        if (dzCellSq >= bestScore) continue;
+        const rowBase = gz * cols;
+        const inCoreZ = gz >= cMinZ && gz <= cMaxZ;
+
+        for (let gx = rMinX; gx <= rMaxX; gx++) {
+          if (inCoreZ && gx >= cMinX && gx <= cMaxX) continue;
+          const cellId = rowBase + gx;
+          const start = offsets[cellId];
+          const end = offsets[cellId + 1];
+          if (start === end) continue;
+
+          const cellX0 = this.gridMinX + gx * cSize;
+          const cellX1 = cellX0 + cSize;
+          const dxCell = x < cellX0 ? cellX0 - x : x > cellX1 ? x - cellX1 : 0;
+          if (dxCell * dxCell + dzCellSq >= bestScore) continue;
+
+          let tightened = false;
+          for (let k = start; k < end; k++) {
+            const idx = indices[k];
+            const dx = x - pxArr[idx];
+            const dz = z - pzArr[idx];
+            let score = dx * dx + dz * dz;
+            if (yHint !== undefined) {
+              const dy = yHint - pyArr[idx];
+              score += dy * dy * 0.35;
+            }
+            if (score < bestScore) {
+              bestScore = score;
+              bestIdx = idx;
+              tightened = true;
+            }
+          }
+          if (tightened) {
+            r = Math.sqrt(bestScore);
+            rMinX = Math.max(0, Math.floor((x - r - this.gridMinX) * this.invCellSize));
+            rMaxX = Math.min(cols - 1, Math.floor((x + r - this.gridMinX) * this.invCellSize));
+            rMinZ = Math.max(0, Math.floor((z - r - this.gridMinZ) * this.invCellSize));
+            rMaxZ = Math.min(rows - 1, Math.floor((z + r - this.gridMinZ) * this.invCellSize));
+          }
+        }
+      }
+    }
+
+    return bestIdx;
+  }
+
+  private finalizeClosestResult(
+    x: number,
+    z: number,
+    bestIdx: number,
+    out: ClosestTrackSampleResult,
+  ): ClosestTrackSampleResult {
+    const center = this.samples[bestIdx];
+    const vx = x - center.position.x;
+    const vz = z - center.position.z;
+    const proj = vx * center.tangent.x + vz * center.tangent.z;
+    const segStep = this.totalLength / this.sampleCount;
+    const refinedDist = this.wrapDistance(center.distance + Math.max(-segStep, Math.min(segStep, proj)));
+    this.sampleAtDistanceInto(refinedDist, out.sample);
+
+    const dx = x - out.sample.position.x;
+    const dz = z - out.sample.position.z;
+    out.sampleIndex = bestIdx;
+    out.lateralOffset = dx * out.sample.flatRight.x + dz * out.sample.flatRight.z;
+    out.distSqXZ = dx * dx + dz * dz;
+    return out;
+  }
+
+  /**
+   * Allocation-free closest track sample lookup writing into caller-provided scratch object.
+   */
+  public findClosestSampleInto(
+    x: number,
+    z: number,
+    out: ClosestTrackSampleResult,
+    hintDistance?: number,
+    yHint?: number,
+  ): ClosestTrackSampleResult {
+    const bestIdx = this.findBestSampleIndex(x, z, hintDistance, yHint);
+    return this.finalizeClosestResult(x, z, bestIdx, out);
+  }
+
+  /**
+   * Ultra-fast local refinement around a previously found sampleIndex for sub-meter probes
+   * (e.g. finite-difference terrain slope normals at +eps offsets).
+   */
+  public findClosestSampleNearbyInto(
+    x: number,
+    z: number,
+    nearSampleIndex: number,
+    out: ClosestTrackSampleResult,
+  ): ClosestTrackSampleResult {
+    const count = this.sampleCount;
+    const pxArr = this.posX;
+    const pzArr = this.posZ;
+    let bestIdx = nearSampleIndex;
+    let bestScore = Infinity;
+
+    for (let offset = -2; offset <= 2; offset++) {
+      const idx = (nearSampleIndex + offset + count) % count;
+      const dx = x - pxArr[idx];
+      const dz = z - pzArr[idx];
+      const score = dx * dx + dz * dz;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    }
+    return this.finalizeClosestResult(x, z, bestIdx, out);
   }
 
   /**
    * Finds the closest track sample to a world (x, z) point.
-   * Uses an optional hintDistance for fast local search, falling back to full scan.
+   * Uses an optional hintDistance for fast local search, accelerated by a 2D CSR spatial grid.
    */
   public findClosestSample(
     x: number,
     z: number,
     hintDistance?: number,
     yHint?: number,
-  ): { sample: TrackSample; lateralOffset: number; distSqXZ: number } {
-    let bestIdx = 0;
-    let bestScore = Infinity;
-
-    const evalIdx = (idx: number) => {
-      const s = this.samples[idx];
-      const dx = x - s.position.x;
-      const dz = z - s.position.z;
-      let score = dx * dx + dz * dz;
-      if (yHint !== undefined) {
-        const dy = yHint - s.position.y;
-        score += dy * dy * 0.35;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        bestIdx = idx;
-      }
-    };
-
-    if (hintDistance !== undefined) {
-      const centerIdx =
-        Math.floor((this.wrapDistance(hintDistance) / this.totalLength) * this.sampleCount) %
-        this.sampleCount;
-      const windowRadius = 35;
-      for (let offset = -windowRadius; offset <= windowRadius; offset++) {
-        const idx = (centerIdx + offset + this.sampleCount) % this.sampleCount;
-        evalIdx(idx);
-      }
-      // If far from track locally, verify full scan
-      if (bestScore > 26 * 26) {
-        for (let i = 0; i < this.sampleCount; i += 2) {
-          evalIdx(i);
-        }
-      }
-    } else {
-      for (let i = 0; i < this.sampleCount; i += 2) {
-        evalIdx(i);
-      }
-      const coarse = bestIdx;
-      for (let offset = -3; offset <= 3; offset++) {
-        evalIdx((coarse + offset + this.sampleCount) % this.sampleCount);
-      }
-    }
-
-    // Refine sub-sample interpolation using adjacent samples
-    const center = this.samples[bestIdx];
-    const prev = this.samples[(bestIdx - 1 + this.sampleCount) % this.sampleCount];
-    const next = this.samples[(bestIdx + 1) % this.sampleCount];
-
-    const vx = x - center.position.x;
-    const vz = z - center.position.z;
-    const proj = vx * center.tangent.x + vz * center.tangent.z;
-    const segStep = this.totalLength / this.sampleCount;
-    const refinedDist = this.wrapDistance(center.distance + Math.max(-segStep, Math.min(segStep, proj)));
-    const sample = this.sampleAtDistance(refinedDist);
-
-    const dx = x - sample.position.x;
-    const dz = z - sample.position.z;
-    const lateralOffset = dx * sample.flatRight.x + dz * sample.flatRight.z;
-    const distSqXZ = dx * dx + dz * dz;
-
-    void prev;
-    void next;
-    return { sample, lateralOffset, distSqXZ };
+  ): ClosestTrackSampleResult {
+    const out = createClosestSampleScratch();
+    return this.findClosestSampleInto(x, z, out, hintDistance, yHint);
   }
 
   /**
@@ -463,6 +722,7 @@ export class GeneratedTrack {
     closestSample?: TrackSample,
     absLat?: number,
     halfWidth?: number,
+    precomputedHydro?: CascadeHydrologySample,
   ): number {
     const info =
       closestSample && absLat !== undefined && halfWidth !== undefined
@@ -484,6 +744,7 @@ export class GeneratedTrack {
         info.absLat,
         info.halfWidth,
         this.bounds,
+        precomputedHydro,
       );
     }
 

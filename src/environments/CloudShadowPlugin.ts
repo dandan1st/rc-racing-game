@@ -3,6 +3,7 @@ import {
   MaterialDefines,
   MaterialPluginBase,
   Scene,
+  ShaderLanguage,
   SubMesh,
   UniformBuffer,
 } from '@babylonjs/core';
@@ -92,7 +93,6 @@ export function computeCloudShadowAt(
   worldZ: number,
   state: Readonly<CloudShadowUniformState>,
 ): number {
-  // World-space scale aligns ~90m cumulus cells cleanly across track & hills
   const px = worldX * 0.0115 + state.sunProjX * 0.36 + state.offsetX;
   const pz = worldZ * 0.0115 + state.sunProjZ * 0.36 + state.offsetY;
 
@@ -106,9 +106,7 @@ export function computeCloudShadowAt(
 }
 
 /**
- * Shared GLSL helper snippet included in CloudShadowPlugin, GrassSystem, and WaterSystem
- * so cloud shadows on terrain, track, grass, water, and trees move coherently in lockstep
- * with the sky dome's drifting cumulus deck.
+ * Shared GLSL helper snippet retained for NullEngine compatibility.
  */
 export const CLOUD_SHADOW_GLSL = /* glsl */ `
 float csHash21(vec2 p) {
@@ -144,7 +142,6 @@ float csFbm(vec2 p, float lowQual) {
   return v;
 }
 
-// Returns shadow mask in [0..1] (0 = bright sun, 1 = deep cumulus shadow)
 float csSampleCloudMask(vec3 worldPos, vec4 csOffsetSun, vec4 csParams) {
   vec2 p = worldPos.xz * 0.0115 + csOffsetSun.zw * 0.36 + csOffsetSun.xy;
   float t = csParams.x;
@@ -155,6 +152,60 @@ float csSampleCloudMask(vec3 worldPos, vec4 csOffsetSun, vec4 csParams) {
   float raw = csFbm(p + vec2(warp * 0.65, -warp * 0.48), lowQual);
   float stretched = smoothstep(0.28, 0.72, raw);
   float thresh = 0.68 - coverage * 0.54;
+  return smoothstep(thresh, thresh + 0.24, stretched);
+}
+`;
+
+/**
+ * Shared WGSL helper snippet included in CloudShadowPlugin, GrassBladePlugin, and WaterSystem
+ * so cloud shadows on terrain, track, grass, water, and trees move coherently in lockstep
+ * with the sky dome's drifting cumulus deck under WebGPU.
+ */
+export const CLOUD_SHADOW_WGSL = /* wgsl */ `
+fn csHash21(pin: vec2f) -> f32 {
+  var p = fract(pin * vec2f(123.34, 456.21));
+  p += vec2f(dot(p, p + vec2f(45.32)));
+  return fract(p.x * p.y);
+}
+
+fn csVNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (vec2f(3.0) - 2.0 * f);
+  return mix(
+    mix(csHash21(i), csHash21(i + vec2f(1.0, 0.0)), u.x),
+    mix(csHash21(i + vec2f(0.0, 1.0)), csHash21(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+fn csFbm(pin: vec2f, lowQual: f32) -> f32 {
+  var p = pin;
+  var v: f32 = 0.0;
+  var a: f32 = 0.54;
+  let rot = mat2x2f(0.80, -0.60, 0.60, 0.80);
+  v += a * csVNoise(p);
+  p = rot * p * 2.08 + vec2f(17.1, 31.7);
+  a *= 0.5;
+  v += a * csVNoise(p);
+  if (lowQual < 0.5) {
+    p = rot * p * 2.08 + vec2f(17.1, 31.7);
+    a *= 0.5;
+    v += a * csVNoise(p);
+  }
+  return v;
+}
+
+fn csSampleCloudMask(worldPos: vec3f, csOffsetSun: vec4f, csParams: vec4f) -> f32 {
+  let p = worldPos.xz * 0.0115 + csOffsetSun.zw * 0.36 + csOffsetSun.xy;
+  let t = csParams.x;
+  let coverage = csParams.y;
+  let lowQual = csParams.w;
+
+  let warp = csFbm(p * 0.52 + vec2f(t * 0.004, -t * 0.003), 1.0);
+  let raw = csFbm(p + vec2f(warp * 0.65, -warp * 0.48), lowQual);
+  let stretched = smoothstep(0.28, 0.72, raw);
+  let thresh = 0.68 - coverage * 0.54;
   return smoothstep(thresh, thresh + 0.24, stretched);
 }
 `;
@@ -176,6 +227,10 @@ export class CloudShadowPlugin extends MaterialPluginBase {
     super(material, 'CloudShadowPlugin', 220, { CLOUDSHADOW: false }, true, true);
     this.state = state;
     this.weight = weight;
+  }
+
+  public override isCompatible(shaderLanguage: ShaderLanguage): boolean {
+    return shaderLanguage === ShaderLanguage.WGSL || shaderLanguage === ShaderLanguage.GLSL;
   }
 
   public override getClassName(): string {
@@ -224,7 +279,47 @@ export class CloudShadowPlugin extends MaterialPluginBase {
     );
   }
 
-  public override getCustomCode(shaderType: string): { [pointName: string]: string } | null {
+  public override getCustomCode(
+    shaderType: string,
+    shaderLanguage: ShaderLanguage = ShaderLanguage.GLSL,
+  ): { [pointName: string]: string } | null {
+    if (shaderLanguage === ShaderLanguage.WGSL) {
+      if (shaderType === 'vertex') {
+        return {
+          CUSTOM_VERTEX_DEFINITIONS: /* wgsl */ `
+            #ifdef CLOUDSHADOW
+              varying vCsWorldPos: vec3f;
+            #endif
+          `,
+          CUSTOM_VERTEX_UPDATE_WORLDPOS: /* wgsl */ `
+            #ifdef CLOUDSHADOW
+              vertexOutputs.vCsWorldPos = worldPos.xyz;
+            #endif
+          `,
+        };
+      }
+
+      if (shaderType === 'fragment') {
+        return {
+          CUSTOM_FRAGMENT_DEFINITIONS: /* wgsl */ `
+            #ifdef CLOUDSHADOW
+              varying vCsWorldPos: vec3f;
+              ${CLOUD_SHADOW_WGSL}
+            #endif
+          `,
+          CUSTOM_FRAGMENT_BEFORE_LIGHTS: /* wgsl */ `
+            #ifdef CLOUDSHADOW
+              let csMask: f32 = csSampleCloudMask(fragmentInputs.vCsWorldPos, uniforms.uCsOffsetSun, uniforms.uCsParams);
+              let csStrength: f32 = clamp(csMask * uniforms.uCsParams.z * 0.52, 0.0, 0.36);
+              surfaceAlbedo *= mix(vec3f(1.0), vec3f(0.72, 0.78, 0.90), csStrength);
+            #endif
+          `,
+        };
+      }
+
+      return null;
+    }
+
     if (shaderType === 'vertex') {
       return {
         CUSTOM_VERTEX_DEFINITIONS: /* glsl */ `
@@ -252,7 +347,6 @@ export class CloudShadowPlugin extends MaterialPluginBase {
           #ifdef CLOUDSHADOW
             float csMask = csSampleCloudMask(vCsWorldPos, uCsOffsetSun, uCsParams);
             float csStrength = clamp(csMask * uCsParams.z * 0.52, 0.0, 0.36);
-            // Subtle cool skylight shift in cloud shadows without muddying the ground
             surfaceAlbedo *= mix(vec3(1.0), vec3(0.72, 0.78, 0.90), csStrength);
           #endif
         `,

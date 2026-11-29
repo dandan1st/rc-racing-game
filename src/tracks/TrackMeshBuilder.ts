@@ -12,7 +12,7 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from '../core/AssetManager';
-import { GeneratedTrack } from './TrackGenerator';
+import { createTrackSampleScratch, GeneratedTrack } from './TrackGenerator';
 import { CloudShadowUniformState } from '../environments/CloudShadowPlugin';
 import type { GraphicsQuality, SurfaceType, TrackSample } from '../types/game';
 
@@ -320,6 +320,29 @@ export function buildTrackVisuals(
     return batch ?? null;
   };
 
+  // Reusable temporaries for ThinInstance matrix generation
+  const tmpScale = new Vector3();
+  const tmpPos = new Vector3();
+  const tmpQuat = new Quaternion();
+  const composeMat = (
+    sx: number,
+    sy: number,
+    sz: number,
+    yaw: number,
+    pitch: number,
+    roll: number,
+    x: number,
+    y: number,
+    z: number,
+  ): Matrix => {
+    tmpScale.set(sx, sy, sz);
+    Quaternion.RotationYawPitchRollToRef(yaw, pitch, roll, tmpQuat);
+    tmpPos.set(x, y, z);
+    const m = new Matrix();
+    Matrix.ComposeToRef(tmpScale, tmpQuat, tmpPos, m);
+    return m;
+  };
+
   // 2. Elevated Wooden Bridge Deck Underside, Timber Guardrails & Support Pilings (Batched ThinInstances)
   const bPostMats: Matrix[] = [];
   const bPilingMats: Matrix[] = [];
@@ -334,7 +357,6 @@ export function buildTrackVisuals(
     if (!s.isBridge) continue;
     const halfW = s.width * 0.5;
     const yaw = Math.atan2(s.tangent.x, s.tangent.z);
-    const qYaw = Quaternion.RotationYawPitchRoll(yaw, 0, 0);
 
     for (const side of [-1, 1]) {
       const rx = s.position.x + s.right.x * (side * (halfW + 0.18));
@@ -342,64 +364,56 @@ export function buildTrackVisuals(
       const rz = s.position.z + s.right.z * (side * (halfW + 0.18));
 
       if (i % 4 === 0) {
-        bPostMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(rx, ry + 0.38, rz)));
+        bPostMats.push(composeMat(1, 1, 1, yaw, 0, 0, rx, ry + 0.38, rz));
 
         const pilingH = Math.max(1.8, ry + 1.6);
         bPilingMats.push(
-          Matrix.Compose(
-            new Vector3(1, pilingH, 1),
-            Quaternion.Identity(),
-            new Vector3(
-              s.position.x + s.right.x * (side * (halfW - 0.55)),
-              ry - pilingH * 0.5,
-              s.position.z + s.right.z * (side * (halfW - 0.55)),
-            ),
+          composeMat(
+            1,
+            pilingH,
+            1,
+            0,
+            0,
+            0,
+            s.position.x + s.right.x * (side * (halfW - 0.55)),
+            ry - pilingH * 0.5,
+            s.position.z + s.right.z * (side * (halfW - 0.55)),
           ),
         );
       }
 
-      bRailMats.push(Matrix.Compose(Vector3.One(), qYaw, new Vector3(rx, ry + 0.68, rz)));
+      bRailMats.push(composeMat(1, 1, 1, yaw, 0, 0, rx, ry + 0.68, rz));
 
       // Raised timber wheel-curbs along bridge sides
       bCurbMats.push(
-        Matrix.Compose(
-          new Vector3(0.18, 0.22, 1.05),
-          qYaw,
-          new Vector3(
-            s.position.x + s.right.x * (side * (halfW - 0.22)),
-            s.position.y + 0.11,
-            s.position.z + s.right.z * (side * (halfW - 0.22)),
-          ),
+        composeMat(
+          0.18,
+          0.22,
+          1.05,
+          yaw,
+          0,
+          0,
+          s.position.x + s.right.x * (side * (halfW - 0.22)),
+          s.position.y + 0.11,
+          s.position.z + s.right.z * (side * (halfW - 0.22)),
         ),
       );
     }
 
     if (i % 4 === 0) {
       bCrossMats.push(
-        Matrix.Compose(
-          new Vector3(s.width - 0.4, 1, 1),
-          qYaw,
-          new Vector3(s.position.x, s.position.y - 1.15, s.position.z),
-        ),
+        composeMat(s.width - 0.4, 1, 1, yaw, 0, 0, s.position.x, s.position.y - 1.15, s.position.z),
       );
     }
 
     bDeckMats.push(
-      Matrix.Compose(
-        new Vector3(s.width + 0.6, 1, 1),
-        qYaw,
-        new Vector3(s.position.x, s.position.y - 0.2, s.position.z),
-      ),
+      composeMat(s.width + 0.6, 1, 1, yaw, 0, 0, s.position.x, s.position.y - 0.2, s.position.z),
     );
 
     // Staggered 3D cross-plank slats on top of bridge deck
     if (i % 2 === 0) {
       bSlatMats.push(
-        Matrix.Compose(
-          new Vector3(s.width - 0.1, 0.04, 0.32),
-          qYaw,
-          new Vector3(s.position.x, s.position.y + 0.02, s.position.z),
-        ),
+        composeMat(s.width - 0.1, 0.04, 0.32, yaw, 0, 0, s.position.x, s.position.y + 0.02, s.position.z),
       );
     }
   }
@@ -423,28 +437,31 @@ export function buildTrackVisuals(
     if (!s.isRamp) continue;
     const halfW = s.width * 0.5;
     const rYaw = Math.atan2(s.tangent.x, s.tangent.z);
-    const qYaw = Quaternion.RotationYawPitchRoll(rYaw, 0, 0);
     for (const side of [-1, 1]) {
       rSkirtMats.push(
-        Matrix.Compose(
-          new Vector3(0.34, 2.75 / 0.44, 2.15 / 2.08),
-          qYaw,
-          new Vector3(
-            s.position.x + s.right.x * (side * (halfW + 0.14)),
-            s.position.y - 1.32,
-            s.position.z + s.right.z * (side * (halfW + 0.14)),
-          ),
+        composeMat(
+          0.34,
+          2.75 / 0.44,
+          2.15 / 2.08,
+          rYaw,
+          0,
+          0,
+          s.position.x + s.right.x * (side * (halfW + 0.14)),
+          s.position.y - 1.32,
+          s.position.z + s.right.z * (side * (halfW + 0.14)),
         ),
       );
       rCapMats.push(
-        Matrix.Compose(
-          new Vector3(0.38, 0.18 / 0.44, 2.18 / 2.08),
-          qYaw,
-          new Vector3(
-            s.position.x + s.right.x * (side * (halfW + 0.14)),
-            s.position.y + 0.1,
-            s.position.z + s.right.z * (side * (halfW + 0.14)),
-          ),
+        composeMat(
+          0.38,
+          0.18 / 0.44,
+          2.18 / 2.08,
+          rYaw,
+          0,
+          0,
+          s.position.x + s.right.x * (side * (halfW + 0.14)),
+          s.position.y + 0.1,
+          s.position.z + s.right.z * (side * (halfW + 0.14)),
         ),
       );
     }
@@ -468,15 +485,16 @@ export function buildTrackVisuals(
       const outerSide = s.curvature > 0 ? -1 : 1;
       const halfW = s.width * 0.5;
       const yaw = Math.atan2(s.tangent.x, s.tangent.z);
-      const qYaw = Quaternion.RotationYawPitchRoll(yaw, 0, 0);
-      const curbM = Matrix.Compose(
-        Vector3.One(),
-        qYaw,
-        new Vector3(
-          s.position.x + s.right.x * (outerSide * (halfW + 0.18)),
-          s.position.y + s.right.y * (outerSide * (halfW + 0.18)) + 0.04,
-          s.position.z + s.right.z * (outerSide * (halfW + 0.18)),
-        ),
+      const curbM = composeMat(
+        1,
+        1,
+        1,
+        yaw,
+        0,
+        0,
+        s.position.x + s.right.x * (outerSide * (halfW + 0.18)),
+        s.position.y + s.right.y * (outerSide * (halfW + 0.18)) + 0.04,
+        s.position.z + s.right.z * (outerSide * (halfW + 0.18)),
       );
       if (Math.floor(i / 2) % 2 === 0) curbRedMats.push(curbM);
       else curbWhiteMats.push(curbM);
@@ -523,11 +541,7 @@ export function buildTrackVisuals(
       const py = s.position.y + s.right.y * lat - 0.03;
       const sc = 0.65 + ((hash * 7.3) % 0.85);
 
-      const m = Matrix.Compose(
-        new Vector3(sc, sc, sc),
-        Quaternion.RotationYawPitchRoll(hash * Math.PI * 2, 0.08, 0.06),
-        new Vector3(px, py, pz),
-      );
+      const m = composeMat(sc, sc, sc, hash * Math.PI * 2, 0.08, 0.06, px, py, pz);
       if (s.surface === 'gravel' || hash > 0.42) pebbleMats.push(m);
       else clodMats.push(m);
       pebbleCount++;
@@ -551,11 +565,7 @@ export function buildTrackVisuals(
         const sc = 0.35 + hash * 0.4;
         const scaleY = 0.25 + hash * 0.17;
         gravelPebbleMats.push(
-          Matrix.Compose(
-            new Vector3(sc, scaleY, sc),
-            Quaternion.RotationYawPitchRoll(hash * Math.PI * 2, hash * 0.2, hash * 0.2),
-            new Vector3(px, py, pz),
-          ),
+          composeMat(sc, scaleY, sc, hash * Math.PI * 2, hash * 0.2, hash * 0.2, px, py, pz),
         );
         gravelPebbleCount++;
         if (gravelPebbleCount >= 320) break;
@@ -782,9 +792,10 @@ export function buildTrackVisuals(
     }
   }
 
+  const featureSampleScratch = createTrackSampleScratch();
   const isNearTrackFeature = (dist: number): boolean => {
     const wrapped = track.wrapDistance(dist);
-    const s = track.sampleAtDistance(wrapped);
+    const s = track.sampleAtDistanceInto(wrapped, featureSampleScratch);
     if (s.isBridge || s.isRamp) return true;
     for (const p of track.puddles) {
       let dd = Math.abs(wrapped - p.distance);

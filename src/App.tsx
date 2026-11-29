@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Game } from './core/Game';
+import {
+  classifyWebGPUFailure,
+  computeStageProgress,
+  type LoadingProgress,
+  type WebGPUFailureInfo,
+  WebGPUUnsupportedError,
+} from './core/WebGPURuntime';
 import { PAINT_OPTIONS } from './tracks/TrackConfig';
+import { LoadingScreen } from './ui/LoadingScreen';
 import { MainMenu } from './ui/MainMenu';
 import { VehicleSelection } from './ui/VehicleSelection';
 import { RaceHUD } from './ui/RaceHUD';
@@ -47,7 +55,15 @@ export default function App() {
   const [screenState, setScreenState] = useState<GameScreenState>('title');
   const [garageOpen, setGarageOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [contextLost, setContextLost] = useState(false);
+  const [deviceLostMessage, setDeviceLostMessage] = useState<string | null>(null);
+  const [loading, setLoading] = useState<LoadingProgress>({
+    stage: 'checking',
+    progress: computeStageProgress('checking', 0),
+    label: 'Checking WebGPU device support',
+  });
+  const [loadingVisible, setLoadingVisible] = useState(true);
+  const [webgpuFailure, setWebgpuFailure] = useState<WebGPUFailureInfo | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   const [selectedArchetype, setSelectedArchetype] = useState<VehicleArchetypeId>('buggy');
   const [selectedPaint, setSelectedPaint] = useState<PaintOption>(PAINT_OPTIONS[0]);
@@ -81,9 +97,19 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    document.body.dataset.state = 'title';
+    document.body.dataset.state = 'loading';
     let isMounted = true;
     let activeGame: Game | null = null;
+    let fadeTimer: number | null = null;
+
+    setWebgpuFailure(null);
+    setDeviceLostMessage(null);
+    setLoadingVisible(true);
+    setLoading({
+      stage: 'checking',
+      progress: computeStageProgress('checking', 0.1),
+      label: 'Checking WebGPU device support',
+    });
 
     Game.create(canvas, settings, {
       onScreenChange: (next) => setScreenState(next),
@@ -93,57 +119,78 @@ export default function App() {
           ...prev,
           cameraMode: mode,
         })),
-      onWebGLContextLost: (lost) => setContextLost(lost),
-    }).then((game) => {
-      if (!isMounted) {
-        game.dispose();
-        return;
-      }
-      activeGame = game;
-      gameRef.current = game;
-      canvasRef.current = game.getRenderingCanvas();
-
-      // Support ?track=forest|city|school|cascade and ?autostart=1 for deep-linked circuit launches
-      const params = new URLSearchParams(window.location.search);
-      const reqTrack = params.get('track');
-      if (
-        reqTrack === 'city' ||
-        reqTrack === 'school' ||
-        reqTrack === 'forest' ||
-        reqTrack === 'cascade'
-      ) {
-        if (reqTrack !== 'forest') {
-          game.setEnvironment(reqTrack);
-          setSelectedEnvironment(reqTrack);
+      onLoadingProgress: (progress) => {
+        if (isMounted) setLoading(progress);
+      },
+      onDeviceLost: (reason) => {
+        if (isMounted) setDeviceLostMessage(reason);
+      },
+    })
+      .then((game) => {
+        if (!isMounted) {
+          game.dispose();
+          return;
         }
-      }
+        activeGame = game;
+        gameRef.current = game;
+        canvasRef.current = game.getRenderingCanvas();
+        document.body.dataset.state = 'title';
 
-      setMinimapPath(game.track.getMinimapPath(96));
-      setTrackBounds(game.track.bounds);
-
-      const camDistRaw = params.get('camDist');
-      if (camDistRaw !== null) {
-        const camDist = Number(camDistRaw);
-        if (Number.isFinite(camDist)) {
-          game.setFlyoverDistance(camDist);
+        // Support ?track=forest|city|school|cascade and ?autostart=1 for deep-linked circuit launches
+        const params = new URLSearchParams(window.location.search);
+        const reqTrack = params.get('track');
+        if (
+          reqTrack === 'city' ||
+          reqTrack === 'school' ||
+          reqTrack === 'forest' ||
+          reqTrack === 'cascade'
+        ) {
+          if (reqTrack !== 'forest') {
+            game.setEnvironment(reqTrack);
+            setSelectedEnvironment(reqTrack);
+          }
         }
-      }
 
-      if (params.get('autostart') === '1') {
-        game.startRace();
-      }
-    });
+        setMinimapPath(game.track.getMinimapPath(96));
+        setTrackBounds(game.track.bounds);
+
+        const camDistRaw = params.get('camDist');
+        if (camDistRaw !== null) {
+          const camDist = Number(camDistRaw);
+          if (Number.isFinite(camDist)) {
+            game.setFlyoverDistance(camDist);
+          }
+        }
+
+        if (params.get('autostart') === '1') {
+          setLoadingVisible(false);
+          game.startRace();
+        } else {
+          fadeTimer = window.setTimeout(() => {
+            if (isMounted) setLoadingVisible(false);
+          }, 360);
+        }
+      })
+      .catch((err) => {
+        if (!isMounted) return;
+        const failureInfo =
+          err instanceof WebGPUUnsupportedError ? err.info : classifyWebGPUFailure(err);
+        document.body.dataset.state = 'webgpu-unsupported';
+        setWebgpuFailure(failureInfo);
+        setLoadingVisible(false);
+      });
 
     return () => {
       isMounted = false;
+      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
       if (activeGame) {
         activeGame.dispose();
       }
       gameRef.current = null;
     };
-    // Mount WebGL canvas once
+    // Mount WebGPU canvas once (or retry on user request)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [bootAttempt]);
 
   const handleStartRace = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -157,7 +204,9 @@ export default function App() {
 
   // Bind Enter / Space on Title screen to start race
   useEffect(() => {
-    if (screenState !== 'title' || garageOpen || settingsOpen) return;
+    if (screenState !== 'title' || garageOpen || settingsOpen || loadingVisible || webgpuFailure) {
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
@@ -166,7 +215,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screenState, garageOpen, settingsOpen, handleStartRace]);
+  }, [screenState, garageOpen, settingsOpen, loadingVisible, webgpuFailure, handleStartRace]);
 
   const handleSelectArchetype = useCallback(
     (id: VehicleArchetypeId) => {
@@ -230,28 +279,36 @@ export default function App() {
         className="block w-full h-full outline-none touch-none"
       />
 
-      {contextLost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b110d]/95 p-6 text-center">
-          <div className="max-w-sm rounded-xl border border-white/15 bg-[#121a15] p-6">
+      <LoadingScreen
+        loading={loading}
+        visible={loadingVisible}
+        failure={webgpuFailure}
+        onRetry={() => setBootAttempt((n) => n + 1)}
+      />
+
+      {deviceLostMessage && !webgpuFailure && (
+        <div
+          data-testid="webgpu-device-lost"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b110d]/95 p-6 text-center"
+        >
+          <div className="max-w-sm rounded-xl border border-amber-500/30 bg-[#121a15] p-6">
             <h2 className="font-display text-xl font-bold text-white mb-2">
-              3D Graphics Context Suspended
+              WebGPU Device Interrupted
             </h2>
-            <p className="text-xs text-slate-300 mb-4">
-              Your browser paused the WebGL context. Reload the page to resume racing.
-            </p>
+            <p className="text-xs text-slate-300 mb-4">{deviceLostMessage}</p>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => setBootAttempt((n) => n + 1)}
               className="px-4 py-2 rounded-lg bg-amber-500 text-slate-950 font-semibold text-sm cursor-pointer"
             >
-              Reload Game
+              Reinitialize WebGPU
             </button>
           </div>
         </div>
       )}
 
       {/* Title Screen & Garage */}
-      {screenState === 'title' && !garageOpen && (
+      {!loadingVisible && !webgpuFailure && screenState === 'title' && !garageOpen && (
         <MainMenu
           selectedArchetype={selectedArchetype}
           selectedPaint={selectedPaint}
