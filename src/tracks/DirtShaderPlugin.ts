@@ -137,33 +137,31 @@ export class DirtShaderPlugin extends MaterialPluginBase {
         return {
           CUSTOM_VERTEX_DEFINITIONS: /* wgsl */ `
             #ifdef DIRT_DETAIL
-              varying vDirtWorldPos: vec3f;
               varying vDirtUv: vec2f;
-              varying vDirtNormU: f32;
-              varying vDirtNormalY: f32;
-              varying vDirtBlend: f32;
+              varying vDirtParams: vec4f;
             #endif
           `,
           CUSTOM_VERTEX_UPDATE_WORLDPOS: /* wgsl */ `
             #ifdef DIRT_DETAIL
-              vertexOutputs.vDirtWorldPos = worldPos.xyz;
               #ifdef UV1
                 vertexOutputs.vDirtUv = uvUpdated;
               #else
                 vertexOutputs.vDirtUv = vec2f(0.5, 0.0);
               #endif
+              var normU: f32 = 0.0;
+              var bld: f32 = 1.0;
               #ifdef UV2
-                vertexOutputs.vDirtNormU = uv2Updated.x;
-                vertexOutputs.vDirtBlend = uv2Updated.y;
+                normU = uv2Updated.x;
+                bld = uv2Updated.y;
               #else
-                vertexOutputs.vDirtNormU = vertexOutputs.vDirtUv.x;
-                vertexOutputs.vDirtBlend = 1.0;
+                normU = vertexOutputs.vDirtUv.x;
+                bld = 1.0;
               #endif
+              var normalY: f32 = 1.0;
               #ifdef NORMAL
-                vertexOutputs.vDirtNormalY = clamp(vertexOutputs.vNormalW.y, 0.0, 1.0);
-              #else
-                vertexOutputs.vDirtNormalY = 1.0;
+                normalY = clamp(vertexOutputs.vNormalW.y, 0.0, 1.0);
               #endif
+              vertexOutputs.vDirtParams = vec4f(normU, normalY, bld, 0.0);
             #endif
           `,
         };
@@ -173,11 +171,8 @@ export class DirtShaderPlugin extends MaterialPluginBase {
         return {
           CUSTOM_FRAGMENT_DEFINITIONS: /* wgsl */ `
             #ifdef DIRT_DETAIL
-              varying vDirtWorldPos: vec3f;
               varying vDirtUv: vec2f;
-              varying vDirtNormU: f32;
-              varying vDirtNormalY: f32;
-              varying vDirtBlend: f32;
+              varying vDirtParams: vec4f;
 
               #ifdef WAKE_FIELD
                 var uWakeFieldTexSampler: sampler;
@@ -332,11 +327,11 @@ export class DirtShaderPlugin extends MaterialPluginBase {
           `,
           CUSTOM_FRAGMENT_UPDATE_ALPHA: /* wgsl */ `
             #ifdef DIRT_DETAIL
-              let fadeNoise = dirtFbm(fragmentInputs.vDirtWorldPos.xz * 2.2);
-              alpha *= clamp(smoothstep(0.0, 1.0, fragmentInputs.vDirtBlend + (fadeNoise - 0.5) * 0.35), 0.0, 1.0);
+              let fadeNoise = dirtFbm(fragmentInputs.vPositionW.xz * 2.2);
+              alpha *= clamp(smoothstep(0.0, 1.0, fragmentInputs.vDirtParams.z + (fadeNoise - 0.5) * 0.35), 0.0, 1.0);
               if (abs(uniforms.uDirtMode.x - 2.0) < 0.5) {
-                let sEdge = abs(fragmentInputs.vDirtNormU - 0.5) * 2.0;
-                let sNoise = dirtFbm(fragmentInputs.vDirtWorldPos.xz * 1.35);
+                let sEdge = abs(fragmentInputs.vDirtParams.x - 0.5) * 2.0;
+                let sNoise = dirtFbm(fragmentInputs.vPositionW.xz * 1.35);
                 alpha *= clamp(1.0 - smoothstep(0.32, 0.90, sEdge + (sNoise - 0.5) * 0.42), 0.0, 1.0);
               }
             #endif
@@ -345,10 +340,10 @@ export class DirtShaderPlugin extends MaterialPluginBase {
             #ifdef DIRT_DETAIL
               metallicRoughness.g = clamp(
                 metallicRoughness.g + computeDirtRoughnessDelta(
-                  fragmentInputs.vDirtWorldPos.xz,
-                  fragmentInputs.vDirtNormU,
-                  fragmentInputs.vDirtWorldPos.y,
-                  fragmentInputs.vDirtNormalY,
+                  fragmentInputs.vPositionW.xz,
+                  fragmentInputs.vDirtParams.x,
+                  fragmentInputs.vPositionW.y,
+                  fragmentInputs.vDirtParams.y,
                   uniforms.uDirtMode.x
                 ),
                 0.08,
@@ -358,7 +353,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
           `,
           CUSTOM_FRAGMENT_BEFORE_LIGHTS: /* wgsl */ `
             #ifdef DIRT_DETAIL
-              let wp = fragmentInputs.vDirtWorldPos.xz;
+              let wp = fragmentInputs.vPositionW.xz;
               let mode = uniforms.uDirtMode.x;
               var bumpH: f32 = 0.0;
 
@@ -369,7 +364,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
               let fineStone = dirtNoise(wp * 26.0);
 
               if (mode < 0.5) {
-                let uLat = fragmentInputs.vDirtNormU;
+                let uLat = fragmentInputs.vDirtParams.x;
                 let washboard = sin(fragmentInputs.vDirtUv.y * 14.0) * 0.04;
                 let rutWarp = (macroPatch - 0.5) * 0.075 + washboard;
                 let r1 = exp(-dirtSq((uLat - (0.31 + rutWarp)) / 0.09));
@@ -421,21 +416,21 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 let needlePatch = smoothstep(0.60, 0.88, dirtFbm(wp * 0.38 + vec2f(9.2, 4.7)));
                 let leafPatch = smoothstep(0.66, 0.90, dirtFbm(wp * 0.75 + vec2f(3.4, 8.8)));
 
-                let rockSlope = (1.0 - smoothstep(0.64, 0.84, fragmentInputs.vDirtNormalY)) * smoothstep(3.5, 5.8, fragmentInputs.vDirtWorldPos.y);
+                let rockSlope = (1.0 - smoothstep(0.64, 0.84, fragmentInputs.vDirtParams.y)) * smoothstep(3.5, 5.8, fragmentInputs.vPositionW.y);
                 let biomeTint = mix(vec3f(0.86, 0.91, 0.82), vec3f(1.08, 1.05, 0.94), mossPatch);
                 surfaceAlbedo *= biomeTint;
                 surfaceAlbedo = mix(surfaceAlbedo, vec3f(0.22, 0.16, 0.09), needlePatch * 0.22);
                 surfaceAlbedo = mix(surfaceAlbedo, vec3f(0.28, 0.19, 0.09), leafPatch * 0.18);
 
-                let rockVor = dirtVoronoi(wp * 1.8 + vec2f(fragmentInputs.vDirtWorldPos.y * 0.35));
-                let strata = sin(fragmentInputs.vDirtWorldPos.y * 2.4 + dirtFbm(wp * 0.4) * 1.5) * 0.5 + 0.5;
+                let rockVor = dirtVoronoi(wp * 1.8 + vec2f(fragmentInputs.vPositionW.y * 0.35));
+                let strata = sin(fragmentInputs.vPositionW.y * 2.4 + dirtFbm(wp * 0.4) * 1.5) * 0.5 + 0.5;
                 let crevice = rockVor.x;
                 let cliffRock = mix(vec3f(0.34, 0.32, 0.29), vec3f(0.52, 0.49, 0.44), strata * 0.6 + crevice * 0.4);
                 surfaceAlbedo = mix(surfaceAlbedo, cliffRock * (0.85 + microGrit * 0.24), rockSlope * 0.84);
 
                 let creekProx = exp(-(dirtSq((wp.x - 141.0) / 38.0) * 0.45 + dirtSq((wp.y - 125.0) / 14.0)));
-                let lowBankWet = 1.0 - smoothstep(0.20, 0.56, fragmentInputs.vDirtWorldPos.y);
-                let creekWet = max(creekProx * (1.0 - smoothstep(0.15, 0.98, fragmentInputs.vDirtWorldPos.y)), lowBankWet * 0.72);
+                let lowBankWet = 1.0 - smoothstep(0.20, 0.56, fragmentInputs.vPositionW.y);
+                let creekWet = max(creekProx * (1.0 - smoothstep(0.15, 0.98, fragmentInputs.vPositionW.y)), lowBankWet * 0.72);
                 let creekMud = mix(vec3f(0.12, 0.09, 0.06), vec3f(0.20, 0.17, 0.13), microGrit);
                 surfaceAlbedo = mix(surfaceAlbedo, creekMud, creekWet * 0.80);
                 surfaceAlbedo *= 0.94 + midGrain * 0.12;
@@ -446,8 +441,8 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 let fineHairline = 1.0 - smoothstep(0.004, 0.016, abs(dirtFbm(wp * 1.9 + vec2f(2.4, 8.1)) - 0.5));
                 let hairlineMask = fineHairline * smoothstep(0.62, 0.88, macroTone) * 0.28;
 
-                let t1 = exp(-dirtSq((fragmentInputs.vDirtNormU - 0.30) / 0.11));
-                let t2 = exp(-dirtSq((fragmentInputs.vDirtNormU - 0.70) / 0.11));
+                let t1 = exp(-dirtSq((fragmentInputs.vDirtParams.x - 0.30) / 0.11));
+                let t2 = exp(-dirtSq((fragmentInputs.vDirtParams.x - 0.70) / 0.11));
                 let rubberTrack = clamp(t1 + t2, 0.0, 1.0) * (0.65 + 0.35 * dirtNoise(wp * 2.2));
 
                 surfaceAlbedo *= mix(vec3f(0.92, 0.92, 0.94), vec3f(1.10, 1.09, 1.07), macroTone);
@@ -467,7 +462,7 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 let weatherStain = smoothstep(0.58, 0.86, macroPatch);
                 let hairline = 1.0 - smoothstep(0.004, 0.015, abs(dirtFbm(wp * 1.25) - 0.5));
                 let hairlineMask = hairline * smoothstep(0.62, 0.88, midGrain);
-                let wornCenter = exp(-dirtSq((fragmentInputs.vDirtNormU - 0.5) / 0.26));
+                let wornCenter = exp(-dirtSq((fragmentInputs.vDirtParams.x - 0.5) / 0.26));
 
                 surfaceAlbedo *= mix(0.93, 1.07, slabRand);
                 surfaceAlbedo = mix(surfaceAlbedo, surfaceAlbedo * vec3f(0.88, 0.85, 0.79), weatherStain * 0.38);
@@ -482,8 +477,8 @@ export class DirtShaderPlugin extends MaterialPluginBase {
                 let rings = dirtFbm(vec2f(fragmentInputs.vDirtUv.x * 1.2, plankUvY * 1.5));
                 let grainStreak = dirtFbm(vec2f(fragmentInputs.vDirtUv.x * 1.2, plankUvY) + wp * 0.1);
 
-                let wheelBoard1 = exp(-dirtSq((fragmentInputs.vDirtNormU - 0.32) / 0.14));
-                let wheelBoard2 = exp(-dirtSq((fragmentInputs.vDirtNormU - 0.68) / 0.14));
+                let wheelBoard1 = exp(-dirtSq((fragmentInputs.vDirtParams.x - 0.32) / 0.14));
+                let wheelBoard2 = exp(-dirtSq((fragmentInputs.vDirtParams.x - 0.68) / 0.14));
                 let wornPath = clamp(wheelBoard1 + wheelBoard2, 0.0, 1.0);
 
                 let cedarBase = mix(vec3f(0.38, 0.25, 0.15), vec3f(0.52, 0.36, 0.22), rings);

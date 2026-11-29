@@ -288,12 +288,10 @@ export class CloudShadowPlugin extends MaterialPluginBase {
         return {
           CUSTOM_VERTEX_DEFINITIONS: /* wgsl */ `
             #ifdef CLOUDSHADOW
-              varying vCsWorldPos: vec3f;
             #endif
           `,
           CUSTOM_VERTEX_UPDATE_WORLDPOS: /* wgsl */ `
             #ifdef CLOUDSHADOW
-              vertexOutputs.vCsWorldPos = worldPos.xyz;
             #endif
           `,
         };
@@ -303,13 +301,12 @@ export class CloudShadowPlugin extends MaterialPluginBase {
         return {
           CUSTOM_FRAGMENT_DEFINITIONS: /* wgsl */ `
             #ifdef CLOUDSHADOW
-              varying vCsWorldPos: vec3f;
               ${CLOUD_SHADOW_WGSL}
             #endif
           `,
           CUSTOM_FRAGMENT_BEFORE_LIGHTS: /* wgsl */ `
             #ifdef CLOUDSHADOW
-              let csMask: f32 = csSampleCloudMask(fragmentInputs.vCsWorldPos, uniforms.uCsOffsetSun, uniforms.uCsParams);
+              let csMask: f32 = csSampleCloudMask(fragmentInputs.vPositionW, uniforms.uCsOffsetSun, uniforms.uCsParams);
               let csStrength: f32 = clamp(csMask * uniforms.uCsParams.z * 0.52, 0.0, 0.36);
               surfaceAlbedo *= mix(vec3f(1.0), vec3f(0.72, 0.78, 0.90), csStrength);
             #endif

@@ -419,9 +419,7 @@ export class GrassBladePlugin extends MaterialPluginBase {
           CUSTOM_VERTEX_DEFINITIONS: /* wgsl */ `
             #ifdef GRASS_BLADE
               attribute aGrassTint: vec4f;
-              varying vGrassTint: vec3f;
-              varying vHeightT: f32;
-              varying vGrassWorldPos: vec3f;
+              varying vGrassParams: vec4f;
 
               #ifdef GRASS_WAKE
                 var uWakeFieldTexSampler: sampler;
@@ -462,13 +460,11 @@ export class GrassBladePlugin extends MaterialPluginBase {
                   let hT = 0.5;
                 #endif
               #endif
-              vertexOutputs.vHeightT = hT;
-              vertexOutputs.vGrassTint = vertexInputs.aGrassTint.rgb;
+              vertexOutputs.vGrassParams = vec4f(vertexInputs.aGrassTint.rgb, hT);
 
               if (distFade <= 0.001) {
                 worldPos = vec4f(rootWorld, worldPos.w);
                 vertexOutputs.vPositionW = rootWorld;
-                vertexOutputs.vGrassWorldPos = rootWorld;
               } else {
                 let fadedXYZ = mix(rootWorld, worldPos.xyz, distFade);
                 worldPos = vec4f(fadedXYZ, worldPos.w);
@@ -515,7 +511,6 @@ export class GrassBladePlugin extends MaterialPluginBase {
                 worldPos = applyGrassCarPush(worldPos, rootWorld, uniforms.uGrassCar3, bendWeight);
 
                 vertexOutputs.vPositionW = worldPos.xyz;
-                vertexOutputs.vGrassWorldPos = worldPos.xyz;
                 #ifdef NORMAL
                   let nBent = vertexOutputs.vNormalW + vec3f(windDir.x, 0.0, windDir.y) * (totalSway * 0.45);
                   vertexOutputs.vNormalW = select(vec3f(0.0, 1.0, 0.0), normalize(nBent), length(nBent) > 0.0001);
@@ -530,22 +525,20 @@ export class GrassBladePlugin extends MaterialPluginBase {
         return {
           CUSTOM_FRAGMENT_DEFINITIONS: /* wgsl */ `
             #ifdef GRASS_BLADE
-              varying vGrassTint: vec3f;
-              varying vHeightT: f32;
-              varying vGrassWorldPos: vec3f;
+              varying vGrassParams: vec4f;
               ${CLOUD_SHADOW_WGSL}
             #endif
           `,
           CUSTOM_FRAGMENT_BEFORE_LIGHTS: /* wgsl */ `
             #ifdef GRASS_BLADE
               #ifdef GRASS_ATLAS
-                let rootAo = mix(0.84, 1.12, pow(clamp(fragmentInputs.vHeightT, 0.001, 1.0), 0.62));
-                surfaceAlbedo *= fragmentInputs.vGrassTint * (rootAo * 1.42);
+                let rootAo = mix(0.84, 1.12, pow(clamp(fragmentInputs.vGrassParams.w, 0.001, 1.0), 0.62));
+                surfaceAlbedo *= fragmentInputs.vGrassParams.rgb * (rootAo * 1.42);
               #else
-                let rootAo = mix(0.62, 1.0, pow(clamp(fragmentInputs.vHeightT, 0.001, 1.0), 0.62));
-                surfaceAlbedo = pow(max(surfaceAlbedo * fragmentInputs.vGrassTint, vec3f(0.001)), vec3f(2.2)) * rootAo;
+                let rootAo = mix(0.62, 1.0, pow(clamp(fragmentInputs.vGrassParams.w, 0.001, 1.0), 0.62));
+                surfaceAlbedo = pow(max(surfaceAlbedo * fragmentInputs.vGrassParams.rgb, vec3f(0.001)), vec3f(2.2)) * rootAo;
               #endif
-              let csMask = csSampleCloudMask(fragmentInputs.vGrassWorldPos, uniforms.uGrassCsOffsetSun, uniforms.uGrassCsParams);
+              let csMask = csSampleCloudMask(fragmentInputs.vPositionW, uniforms.uGrassCsOffsetSun, uniforms.uGrassCsParams);
               let csStrength = clamp(csMask * uniforms.uGrassCsParams.z * 0.52, 0.0, 0.36);
               surfaceAlbedo *= mix(vec3f(1.0), vec3f(0.72, 0.78, 0.90), csStrength);
             #endif

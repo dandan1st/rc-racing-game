@@ -1984,7 +1984,7 @@ test('WebGPU exclusive runtime: loading stages, failure classification, WGSL plu
     assert.equal(dirtPlugin.isCompatible(ShaderLanguage.WGSL), true);
     const dirtVertWgsl = dirtPlugin.getCustomCode('vertex', ShaderLanguage.WGSL);
     const dirtFragWgsl = dirtPlugin.getCustomCode('fragment', ShaderLanguage.WGSL);
-    assert.ok(dirtVertWgsl?.CUSTOM_VERTEX_DEFINITIONS?.includes('vDirtWorldPos'));
+    assert.ok(dirtVertWgsl?.CUSTOM_VERTEX_DEFINITIONS?.includes('vDirtParams'));
     assert.ok(dirtFragWgsl?.CUSTOM_FRAGMENT_DEFINITIONS?.includes('uWakeFieldTex'));
     assert.ok(dirtFragWgsl?.CUSTOM_FRAGMENT_DEFINITIONS?.includes('textureSampleLevel'));
 
@@ -2006,7 +2006,7 @@ test('WebGPU exclusive runtime: loading stages, failure classification, WGSL plu
     const grassFragWgsl = grassPlugin.getCustomCode('fragment', ShaderLanguage.WGSL);
     assert.ok(grassVertWgsl?.CUSTOM_VERTEX_DEFINITIONS?.includes('aGrassTint'));
     assert.ok(grassVertWgsl?.CUSTOM_VERTEX_UPDATE_WORLDPOS?.includes('uWakeFieldTex'));
-    assert.ok(grassFragWgsl?.CUSTOM_FRAGMENT_BEFORE_LIGHTS?.includes('fragmentInputs.vGrassTint'));
+    assert.ok(grassFragWgsl?.CUSTOM_FRAGMENT_BEFORE_LIGHTS?.includes('fragmentInputs.vGrassParams'));
 
     const matC = new PBRMaterial('wgslCloudMat', scene);
     const cloudPlugin = new CloudShadowPlugin(matC, createDefaultCloudShadowState(false));
